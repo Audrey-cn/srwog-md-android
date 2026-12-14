@@ -1,0 +1,137 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Inputs. The generated sources come from the Go CLI:
+//   ps4-recomp -target android -compile=false -o build-android <eboot.bin>
+// The SDL3 source tree supplies SDLActivity's Java glue and the prebuilt libSDL3.so.
+def repoRoot = System.getenv('PS4RECOMP_ROOT') ?: new File(projectDir, '../..').canonicalPath
+def recompOutDir = System.getenv('PS4RECOMP_OUT_DIR') ?: new File(repoRoot, 'build-android').canonicalPath
+def sdl3Root = System.getenv('SDL3_ROOT') ?: new File(projectDir, '../../third_party/sdl3-android').canonicalPath
+def sdl3Src = System.getenv('SDL3_SRC') ?: new File(projectDir, '../../third_party/sdl3-src').canonicalPath
+def ffmpegRoot = System.getenv('FFMPEG_ROOT') ?: new File(projectDir, '../../third_party/ffmpeg-android').canonicalPath
+def localIconScript = new File(projectDir, '../../../../scripts/apply_local_ps4_icon.py').canonicalFile
+def localIconSrc = new File(projectDir, '../../../../upstream/extracted/merged/CUSA04712/sce_sys/icon0.png').canonicalFile
+def useLocalPs4Icon = localIconScript.isFile() && localIconSrc.isFile()
+
+android {
+    namespace 'dev.wie.ps4recomp'
+    compileSdk 35
+    ndkVersion '28.2.13676358'
+
+    defaultConfig {
+        applicationId 'dev.wie.ps4recomp'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0-m0'
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_shared',
+                        '-DANDROID_PLATFORM=android-26',
+                        '-DCMAKE_BUILD_TYPE=Release',
+                        "-DPS4RECOMP_ROOT=${repoRoot}",
+                        "-DPS4RECOMP_OUT_DIR=${recompOutDir}",
+                        "-DSDL3_ROOT=${sdl3Root}",
+                        "-DM0_SKIP_DESKTOP=ON",
+                        "-DFFMPEG_ROOT=${ffmpegRoot}",
+                        // D20: adrenotools hook libs staged here by CMake; Turnip ICD by copyTurnipJniLib.
+                        "-DPS4_STAGE_JNILIBS=${buildDir}/generated/turnipJniLibs/arm64-v8a"
+                abiFilters 'arm64-v8a'
+            }
+        }
+    }
+
+    sourceSets.main {
+        // SDLActivity and its Java glue live in the SDL3 source tree.
+        java.srcDirs += ["${sdl3Src}/android-project/app/src/main/java"]
+        // Launcher icon overlay: when local PS4 sce_sys/icon0.png is present, slice it into
+        // gitignored build/generated/localPs4IconRes; otherwise use clean committed fallbackRes.
+        res.srcDirs = useLocalPs4Icon
+                ? ['src/main/res', "${buildDir}/generated/localPs4IconRes"]
+                : ['src/main/res', 'src/fallbackRes']
+        // libSDL3.so is copied by copySdl3JniLib below; Turnip ICD + adrenotools
+        // hooks by copyTurnipJniLib / the CMake PS4_STAGE_JNILIBS staging (D20).
+        jniLibs.srcDirs = ["${buildDir}/generated/sdl3JniLibs",
+                           "${buildDir}/generated/turnipJniLibs"]
+        // No game data is bundled: app0 and guest_image.bin are pushed over adb.
+    }
+
+    externalNativeBuild {
+        cmake {
+            path '../native/CMakeLists.txt'
+            version '3.31.6'
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+            jniDebuggable true
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            signingConfig signingConfigs.debug
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    lint {
+        abortOnError = false
+    }
+}
+
+// SDLActivity loads libSDL3.so before libmain.so.
+def copySdl3 = tasks.register('copySdl3JniLib', Copy) {
+    def sdl3Lib = file("${sdl3Root}/lib/libSDL3.so")
+    doFirst {
+        if (!sdl3Lib.isFile()) {
+            throw new GradleException("libSDL3.so not found at ${sdl3Lib}. Build SDL3 for arm64-v8a or set SDL3_ROOT.")
+        }
+    }
+    from sdl3Lib
+    into "${buildDir}/generated/sdl3JniLibs/arm64-v8a"
+}
+// D20: stage the prebuilt Mesa Turnip ICD (fetched by scripts/fetch_m1_deps.sh
+// into third_party/turnip/). Never committed (third_party/ is gitignored).
+def copyTurnip = tasks.register('copyTurnipJniLib', Copy) {
+    // NOTE: repoRoot is PS4Recomp-android (M0 output root); the D20 Turnip ICD
+    // lives in the outer research repo's gitignored third_party/ (AGENTS.md §1.5).
+    // projectDir = <repo>/upstream/PS4Recomp-android/android/app -> 4 levels up is the
+    // research repo root that owns third_party/ (gitignored).
+    def turnipDir = new File(projectDir, '../../../../third_party/turnip').canonicalFile
+    def turnipSo = new File(turnipDir, 'libvulkan_freedreno.so')
+    // inputs.file fails the task with the exact path when the ICD was never fetched.
+    inputs.file(turnipSo)
+    from(turnipDir) { include 'libvulkan_freedreno.so' }
+    into "${buildDir}/generated/turnipJniLibs/arm64-v8a"
+}
+
+// Local build-time official PS4 icon0.png slicer (zero copyrighted assets in git).
+def prepareLocalPs4Icon = tasks.register('prepareLocalPs4Icon', Exec) {
+    onlyIf { useLocalPs4Icon }
+    inputs.file(localIconSrc)
+    inputs.file(localIconScript)
+    outputs.dir("${buildDir}/generated/localPs4IconRes")
+    commandLine 'python3', localIconScript.absolutePath,
+            '--src', localIconSrc.absolutePath,
+            '--out', "${buildDir}/generated/localPs4IconRes"
+}
+
+tasks.named('preBuild') {
+    dependsOn copySdl3
+    dependsOn copyTurnip
+    dependsOn prepareLocalPs4Icon
+}
