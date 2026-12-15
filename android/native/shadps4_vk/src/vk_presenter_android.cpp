@@ -732,7 +732,8 @@ void Presenter::PresentLoadingFrame() {
     present_scheduler.Finish();
 }
 
-void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
+void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame,
+                        void (*submitted)()) {
     const bool measure_frame = !is_reusing_frame && is_game_frame;
     const bool capture_performance = measure_frame && Ps4RtPerformanceProbe::Active();
     Ps4RtPerformanceProbe::PresentTiming timing{};
@@ -1041,9 +1042,25 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         }
     }
 
-    // Present to swapchain.
+    // The draw and composition are both submitted. Let the guest build its
+    // next frame while this worker waits. Never hold the shared graphics queue
+    // mutex across the GPU fence: Liverpool may submit more work meanwhile.
+    uint64_t gpu_wait_ns = 0, queue_lock_ns = 0;
+    // A full performance capture reads the live rasterizer until RecordFrame.
+    // Keep the guest blocked in that diagnostic mode.
+    const bool overlap = submitted && !capture_performance;
+    if (overlap) {
+        submitted();
+        const auto result = instance.GetDevice().waitForFences(
+            frame->present_done, true, std::numeric_limits<u64>::max());
+        ASSERT_MSG(result == vk::Result::eSuccess, "Present fence: {}", vk::to_string(result));
+        measure(gpu_wait_ns);
+    }
+
+    // The graphics and present queue handles alias on Android.
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
+        measure(queue_lock_ns);
         if (swapchain.Present()) {
             if (is_game_frame && !frame->title_screen &&
                 !ps4_android_lifecycle_is_background() && ps4_android_surface_fresh()) {
@@ -1060,6 +1077,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     }
 
     measure(timing.present_ns);
+    timing.present_ns += gpu_wait_ns + queue_lock_ns;
     free_frame();
     if (!is_reusing_frame && is_game_frame) {
         DebugState.IncFlipFrameNum();
@@ -1072,15 +1090,19 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                             checkpoint.time_since_epoch()).count();
         if (window_stats.Add(ns, timing.acquire_ns, timing.compose_ns, timing.submit_ns,
-                             timing.present_ns, composite)) {
+                             timing.present_ns, composite, gpu_wait_ns, queue_lock_ns)) {
             const double ms = 1e-6 / window_stats.frames;
             char stats[256];
             std::snprintf(stats, sizeof stats,
                           "frames=%u fps=%.1f interval_p95_ms=%.2f avg_ms acquire=%.2f "
-                          "compose=%.2f submit=%.2f present=%.2f composite=%u",
+                          "compose=%.2f submit=%.2f present=%.2f composite=%u "
+                          "gpu_wait=%.2f queue_lock=%.2f display=%.2f async=%d",
                           window_stats.frames, 1e9 * window_stats.frames / window_stats.elapsed,
                           window_stats.P95() * 1e-6, window_stats.acquire * ms, window_stats.compose * ms,
-                          window_stats.submit * ms, window_stats.present * ms, window_stats.draws);
+                          window_stats.submit * ms, window_stats.present * ms, window_stats.draws,
+                          window_stats.gpu_wait * ms, window_stats.queue_lock * ms,
+                          (window_stats.present - window_stats.gpu_wait - window_stats.queue_lock) * ms,
+                          overlap);
             window_stats.Next();
             m1c_note_present_window(stats);
         }

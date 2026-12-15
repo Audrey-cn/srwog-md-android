@@ -39,6 +39,8 @@
 #include <SDL3/SDL.h>
 
 #include "m1c_host.h"
+#include "android_gpu_tier.h"
+#include "android_present_worker.h"
 
 #include "ps4rt_emulator_android.h"
 #include "ps4rt_display_scale.h"
@@ -61,22 +63,6 @@
 // M4 Stage2 (20261214): ps4_vblank_speed() drives the 2x frame-drop + [SPEED] proof log.
 #include "ps4_vblank_clock.h"
 #include "ps4_present_queue.h"
-
-namespace Vulkan {
-struct AndroidGpuTierInfo {
-    std::string device_name;
-    std::string tier_name;
-    uint32_t vendor_id = 0;
-    uint32_t device_id = 0;
-    int default_scale_h = 720;
-    float default_cas = 0.25f;
-    int default_af = 8;
-    bool af_supported = false;
-    float max_af = 1.0f;
-};
-bool ProbeDeviceCapabilities(); // vk_platform_android.cpp (D20 evidence helper)
-AndroidGpuTierInfo DetectAndroidGpuTier();
-}
 
 extern "C" void ps4_vk_pipeline_cache_flush(void);
 extern "C" void ps4_vk_pipeline_cache_stats(uint64_t *driver_ns, uint32_t *built,
@@ -272,6 +258,43 @@ void register_vo_surface_gpu_thread(uint64_t guest_addr,
                pixel_format, tiling_mode);
 }
 
+struct PendingPresentation {
+    Vulkan::Frame* frame;
+    int rate;
+    int mode;
+    void (*done)(void*);
+    void* arg;
+};
+
+// g_presenter_mutex serializes producers and teardown. The worker never takes
+// it; its single outstanding job borrows the presenter until Drain returns.
+using PresentWorker = AndroidFrames::PresentWorker<PendingPresentation>;
+std::unique_ptr<PresentWorker> g_present_worker;
+std::mutex g_flip_mutex;
+
+void drain_presentation() {
+    if (g_present_worker) g_present_worker->Drain();
+}
+
+void present_frame(const PendingPresentation& job, bool async) {
+    void (*submitted)() = nullptr;
+    if (async) submitted = [] { g_present_worker->Submitted(); };
+    g_presenter->Present(job.frame, false, true, submitted);
+
+    // One timeline across sync/async switches. Only the current presenter
+    // touches it, and a late frame cannot trigger a catch-up burst.
+    static ps4_flip_pacer pacer{};
+    if (job.rate >= 0 && job.mode == PS4_FLIP_MODE_VSYNC && ps4_vblank_speed() == 1) {
+        pacer.late_now = true;
+        const auto plan = ps4_flip_pacer_plan(&pacer, PS4_PRESENT_VSYNC, job.rate, job.mode,
+            ps4_display_info{0.0, true}, ps4_vblank_now_ns());
+        if (plan.not_before_ns) ps4_vblank_wait_until_ns(plan.not_before_ns);
+    } else {
+        pacer.has_last = false;
+    }
+    if (job.done) job.done(job.arg);
+}
+
 // SDL main-thread pump: window events, plus blank frames until the guest's first real flip
 // keeps the swapchain alive (Presenter is mutex-guarded against guest-thread flips).
 void m1c_pump(void *) {
@@ -290,6 +313,8 @@ void m1c_pump(void *) {
     if (g_first_flip.load(std::memory_order_acquire)) return;
     if (!g_host_ready.load(std::memory_order_acquire)) return;
     std::lock_guard lk(g_presenter_mutex);
+    if (g_first_flip.load(std::memory_order_acquire) || !g_host_ready.load()) return;
+    drain_presentation();
     if (Vulkan::Frame *frame = g_presenter->PrepareBlankFrame(/*present_thread=*/true)) {
         g_presenter->Present(frame);
     }
@@ -460,6 +485,8 @@ extern "C" int m1c_guest_main(int argc, char **argv, const char *base) {
                     setenv("PS4RT_FSR1", p + 5, 1);
                 } else if (std::strncmp(p, "vsync=", 6) == 0) {
                     setenv("PS4RT_VSYNC", p + 6, 1);
+                } else if (std::strncmp(p, "async_present=", 14) == 0) {
+                    setenv("PS4RT_ASYNC_PRESENT", p + 14, 1);
                 } else if (std::strncmp(p, "vtx_throttle=", 13) == 0) {
                     setenv("PS4RT_VTX_THROTTLE", p + 13, 1);
                 } else if (p[0] >= '0' && p[0] <= '9') {
@@ -570,6 +597,13 @@ extern "C" int m1c_guest_main(int argc, char **argv, const char *base) {
             },
             &cmp_uid[pipe]);
     }
+    // Enable only the measured Turnip path by default. The optional config
+    // switch allows comparison without changing render scale or VSync.
+    const char* async = std::getenv("PS4RT_ASYNC_PRESENT");
+    if (async ? std::atoi(async) != 0 : gpu_tier.async_present) {
+        g_present_worker = std::make_unique<PresentWorker>(
+            [](const PendingPresentation& job) { present_frame(job, true); });
+    }
     g_history_path = std::string(base) + "/frame-times.log";
     g_host_ready.store(true);
     M1C_ALWAYS("GPU host ready; starting guest (%s)", base);
@@ -586,6 +620,10 @@ extern "C" int m1c_guest_main(int argc, char **argv, const char *base) {
                (unsigned long long)g_texture_uploads.load());
 
     g_host_ready.store(false);
+    std::lock_guard flip_lock(g_flip_mutex);
+    std::lock_guard presenter_lock(g_presenter_mutex);
+    drain_presentation();
+    g_present_worker.reset();
     g_presenter.reset();
     g_liverpool.reset();
     g_window.reset();
@@ -681,6 +719,7 @@ extern "C" int ps4_gnm_metal_present(GuestContext *ctx, uint64_t addr, uint32_t 
                                       uint32_t height, uint32_t pitch, uint32_t tiling_mode,
                                       uint32_t pixel_format, void (*on_reached)(void *),
                                       void (*on_done)(void *), void *arg) {
+    std::lock_guard flip_lock(g_flip_mutex);
     ensure_arena(ctx);
     if (!g_host_ready.load(std::memory_order_acquire) || !g_presenter || !g_window ||
         !g_window->IsOpen() || !guest_range_ok(addr, 1)) {
@@ -689,6 +728,14 @@ extern "C" int ps4_gnm_metal_present(GuestContext *ctx, uint64_t addr, uint32_t 
         return 0;
     }
 
+    const auto flip_enter_t = std::chrono::steady_clock::now();
+    // Backpressure before touching the next flip, including fast-forward,
+    // background handling and frame statistics. No queued frames to drop.
+    {
+        std::lock_guard lk(g_presenter_mutex);
+        drain_presentation();
+    }
+    const auto prior_wait = std::chrono::steady_clock::now() - flip_enter_t;
     const bool first = !g_first_flip.exchange(true);
     const uint64_t n = g_flips.fetch_add(1) + 1;
 
@@ -796,10 +843,10 @@ extern "C" int ps4_gnm_metal_present(GuestContext *ctx, uint64_t addr, uint32_t 
             std::lock_guard lk(g_presenter_mutex);
             g_presenter->DropSwapchainSurface();
         }
-        while (ps4_android_lifecycle_is_background() && g_window_open.load()) {
+        while (ps4_android_lifecycle_is_background() && g_window_open.load() && g_host_ready.load()) {
             SDL_Delay(50);
         }
-        if (!g_window_open.load()) {
+        if (!g_window_open.load() || !g_host_ready.load()) {
             M1C_ALWAYS("flip #%llu abandoned (window closed while backgrounded)",
                        (unsigned long long)n);
             return 0;
@@ -820,7 +867,8 @@ extern "C" int ps4_gnm_metal_present(GuestContext *ctx, uint64_t addr, uint32_t 
     static std::atomic<uint64_t> s_prof_wait_us{0}, s_prof_prep_us{0}, s_prof_pres_us{0},
         s_prof_guest_us{0};
     static std::chrono::steady_clock::time_point s_prev_flip_end = std::chrono::steady_clock::now();
-    const auto flip_enter_t = std::chrono::steady_clock::now();
+    s_prof_wait_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(prior_wait).count(),
+                             std::memory_order_relaxed);
     if (n > 1) {
         s_prof_guest_us.fetch_add(
             (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(flip_enter_t -
@@ -893,12 +941,9 @@ extern "C" int ps4_gnm_metal_present(GuestContext *ctx, uint64_t addr, uint32_t 
     // Wait for prior DCBs to finish, then execute RegisterVideoOutSurface + PrepareFrame on
     // Liverpool's GPU worker thread via SendCommand<true> (which also drains DrawPipe).
     //
-    // M1d Stage1 (20261214): the whole swapchain-touching section (WaitGpuIdle +
-    // PrepareFrame + Present) now runs under g_presenter_mutex so the
-    // WILL_ENTER_BACKGROUND teardown (m1c_on_will_enter_background -> DropSwapchainSurface)
-    // can never race a live AcquireNextImage/Present on this thread or the GPU worker
-    // (use-after-free on the swapchain). The SendCommand lambdas never take this mutex,
-    // so holding it across WaitGpuIdle/SendCommand cannot deadlock.
+    // Hold the lifecycle mutex through handoff. Teardown must acquire it
+    // and drain the worker before dropping the surface. Neither the worker
+    // nor the SendCommand lambda takes this mutex.
     Vulkan::Frame *frame = nullptr;
     {
         std::lock_guard lk(g_presenter_mutex);
@@ -915,7 +960,17 @@ extern "C" int ps4_gnm_metal_present(GuestContext *ctx, uint64_t addr, uint32_t 
         const auto t2 = std::chrono::steady_clock::now();
 
         if (frame) {
-            g_presenter->Present(frame);
+            const PendingPresentation job{frame, g_guest_flip_rate.load(), g_guest_flip_mode.load(),
+                                          on_done, arg};
+            // The command processor has reached this flip. Lock the label
+            // before returning to the guest, release only via the completion.
+            if (on_reached) on_reached(arg);
+            if (g_present_worker && job.rate >= 0 && job.mode == PS4_FLIP_MODE_VSYNC &&
+                ps4_vblank_speed() == 1 && !ps4_android_lifecycle_is_background()) {
+                g_present_worker->Submit(job);
+            } else {
+                present_frame(job, false);
+            }
         }
         const auto t3 = std::chrono::steady_clock::now();
         s_prof_wait_us.fetch_add(
@@ -938,26 +993,7 @@ extern "C" int ps4_gnm_metal_present(GuestContext *ctx, uint64_t addr, uint32_t 
         return 0;
     }
 
-    // A 120 Hz panel may return from Present before the guest's 60/30/20 Hz
-    // interval. Pace completion on guest time, outside the presenter lock.
-    // A late frame resets the deadline, so there is no catch-up burst.
-    static thread_local ps4_flip_pacer pacer{};
-    const int rate = g_guest_flip_rate.load(std::memory_order_relaxed);
-    const int mode = g_guest_flip_mode.load(std::memory_order_relaxed);
-    if (rate >= 0 && mode == PS4_FLIP_MODE_VSYNC && ps4_vblank_speed() == 1) {
-        pacer.late_now = true;
-        const auto plan = ps4_flip_pacer_plan(&pacer, PS4_PRESENT_VSYNC, rate, mode,
-            ps4_display_info{0.0, true}, ps4_vblank_now_ns());
-        if (plan.not_before_ns) ps4_vblank_wait_until_ns(plan.not_before_ns);
-    } else {
-        pacer.has_last = false;
-    }
     s_prev_flip_end = std::chrono::steady_clock::now();
-
-    // Completion: the flip label + pending-flip bookkeeping (ps4_videoout.c lock_flip_label /
-    // complete_flip), i.e. on_reached (CP reached flip) then on_done (GPU executed it).
-    if (on_reached) on_reached(arg);
-    if (on_done) on_done(arg);
     return 1;
 }
 
@@ -975,12 +1011,13 @@ extern "C" void ps4_gnm_metal_flip_label_released(void) { M1C_VERBOSE("flip labe
 // it instead - both paths are pre-surfaceDestroyed because flips run at 33fps - rather
 // than risk an ANR inside onPause. DropSurface is idempotent if both paths run.
 extern "C" void m1c_on_will_enter_background(void) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
     std::unique_lock<std::mutex> lk(g_presenter_mutex, std::try_to_lock);
-    for (int i = 0; i < 50 && !lk.owns_lock(); ++i) { // <= 500 ms budget
+    while (!lk.owns_lock() && std::chrono::steady_clock::now() < deadline) {
         SDL_Delay(10);
         lk.try_lock();
     }
-    if (!lk.owns_lock()) {
+    if (!lk.owns_lock() || (g_present_worker && !g_present_worker->DrainUntil(deadline))) {
         M1C_ALWAYS("bg-drop: presenter busy, leaving the drop to the flip-seam fallback");
         return;
     }
@@ -1060,4 +1097,12 @@ extern "C" void ps4_metal_screen_set_guest_flip_mode(int flip_mode) {
         M1C_ALWAYS("VideoOut requested flip mode=%d", flip_mode);
 }
 extern "C" void ps4_metal_screen_set_hold_depth(int display_buffers) { (void)display_buffers; }
-extern "C" void ps4_metal_screen_destroy(void) { M1C_ALWAYS("screen destroy"); }
+extern "C" void ps4_metal_screen_destroy(void) {
+    // recomp_free_runtime destroys VideoOut and its equeues immediately after
+    // this hook. No worker callback may retain their guest pointers past it.
+    g_host_ready.store(false);
+    std::lock_guard flip_lock(g_flip_mutex);
+    std::lock_guard presenter_lock(g_presenter_mutex);
+    drain_presentation();
+    M1C_ALWAYS("screen destroy");
+}

@@ -61,6 +61,7 @@
 #include "video_core/renderer_vulkan/vk_platform.h"
 
 #if defined(__ANDROID__)
+#include "android_gpu_tier.h"
 #include <android/native_window.h>
 #include <jni.h>
 #include <sys/stat.h>
@@ -654,18 +655,6 @@ bool ProbeDeviceCapabilities() {
     return ok;
 }
 
-struct AndroidGpuTierInfo {
-    std::string device_name;
-    std::string tier_name;
-    uint32_t vendor_id = 0;
-    uint32_t device_id = 0;
-    int default_scale_h = 720;
-    float default_cas = 0.25f;
-    int default_af = 8;
-    bool af_supported = false;
-    float max_af = 1.0f;
-};
-
 static int ExtractAdrenoSeries(std::string_view name) {
     // Look for "adreno" followed by digits (e.g. "Turnip Adreno (TM) 725" -> 725,
     // "Adreno (TM) 840" -> 840). Returns 0 if not an Adreno string.
@@ -729,6 +718,7 @@ AndroidGpuTierInfo DetectAndroidGpuTier() {
             info.default_af = info.af_supported ? std::min(8, static_cast<int>(info.max_af)) : 0;
 
             const int adreno_series = ExtractAdrenoSeries(info.device_name);
+            info.async_present = loader.turnip && adreno_series == 840;
             if (adreno_series >= 800 || properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
                 info.tier_name = "FLAGSHIP_1080P";
                 info.default_scale_h = 1080;

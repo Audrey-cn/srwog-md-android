@@ -104,6 +104,13 @@ Use a Vulkan-capable ARM64 device running Android 8.0 or later. Supply your own 
 - `app0/`와 같은 위치에 파일을 만들고 위 설정 중 하나를 한 줄로 입력한 뒤 게임을 다시 시작하세요.
 - Put this file next to `app0/`, enter one of the settings above on a single line and restart the game.
 
+### 异步呈现 · 非同期表示 · 비동기 화면 표시 · Asynchronous presentation
+
+- Turnip + Adreno 840 在常速垂直同步模式下默认启用异步呈现，最多一帧在途。若遇到显示异常，可在 `render_scale.txt` 中另起一行写入 `async_present=0`，重启后恢复同步呈现。删除该行即可恢复默认设置。
+- Turnip と Adreno 840 の組み合わせでは、等速で垂直同期が有効な場合、最大 1 フレームの非同期表示を使用します。表示に問題がある場合は `render_scale.txt` に `async_present=0` を別の行に追加して再起動してください。行を削除すると初期設定に戻ります。
+- Turnip과 Adreno 840을 함께 사용하면 기본 속도에서 수직 동기화가 켜져 있을 때 한 번에 한 프레임씩 비동기로 표시합니다. 화면에 문제가 있으면 `render_scale.txt`에 `async_present=0`을 별도 줄로 추가하고 다시 시작하세요. 해당 줄을 삭제하면 기본 설정으로 돌아갑니다.
+- Turnip on Adreno 840 uses asynchronous presentation with one frame in flight at normal speed with VSync. For display issues, add `async_present=0` on its own line in `render_scale.txt` and restart. Remove the line to restore the default.
+
 ---
 
 ## Real-Device Showcase (`Android ARM64 · M6.1`)
