@@ -1,0 +1,29 @@
+name: Android Release Gate
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'm6-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  android-release-gate:
+    name: Validate clean Android release configuration (no publication)
+    uses: ./.github/workflows/ci.yml
+
+  local-byog-handoff:
+    name: Report the local release gate
+    runs-on: ubuntu-latest
+    needs: android-release-gate
+    steps:
+      - name: Record the separation between hosted CI and local BYOG
+        run: |
+          {
+            echo 'Android Java/R8 and unsigned Java-shell APK hygiene passed.'
+            echo 'Build and verify the playable ARM64 Release APK locally:'
+            echo '`bash android/scripts/build_android.sh --release`'
+            echo 'No APK has been published. The local APK includes translated BYOG guest code.'
+          } >> "$GITHUB_STEP_SUMMARY"

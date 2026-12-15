@@ -1,0 +1,25 @@
+tools/
+*.DS_Store
+.DS_Store
+/ps4-recomp
+/ps4recomp
+/bin/
+/build/
+/3rdparty/*
+.vscode/
+libgcn_recompiler.a
+pkg/thirdparty/assets/*
+!pkg/thirdparty/assets/.gitkeep
+
+# Build outputs / fetched deps (M1b, 2026-12-13) — never committed
+/build-android/
+/build-android-*/
+/third_party/
+/android/build/
+/android/app/build/
+/android/app/.cxx/
+/android/native/build-*/
+*.apk
+
+# M1c scratch
+/android/app/.cxx/

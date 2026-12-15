@@ -1,0 +1,191 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Inputs. The generated sources come from the Go CLI:
+//   ps4-recomp -target android -compile=false -o build-android <eboot.bin>
+// The SDL3 source tree supplies SDLActivity's Java glue and the prebuilt libSDL3.so.
+def repoRoot = System.getenv('PS4RECOMP_ROOT') ?: new File(projectDir, '../..').canonicalPath
+def recompOutDir = System.getenv('PS4RECOMP_OUT_DIR') ?: new File(repoRoot, 'build-android').canonicalPath
+def sdl3Root = System.getenv('SDL3_ROOT') ?: new File(projectDir, '../../third_party/sdl3-android').canonicalPath
+def sdl3Src = System.getenv('SDL3_SRC') ?: new File(projectDir, '../../third_party/sdl3-src').canonicalPath
+def ffmpegRoot = System.getenv('FFMPEG_ROOT') ?: new File(projectDir, '../../third_party/ffmpeg-android').canonicalPath
+
+// The asset-free CI lane compiles the real Android app and runs R8, without
+// compiling or packaging locally translated game code. It is not playable.
+def ciJavaOnly = providers.gradleProperty('srwCiJavaOnly').orElse('false').get() == 'true'
+def localByogIcon = providers.gradleProperty('srwLocalByogIcon').orElse('false').get() == 'true'
+def debugKeyRelease = providers.gradleProperty('srwAllowDebugRelease').orElse('false').get() == 'true'
+def turnipDir = file(System.getenv('TURNIP_ROOT') ?: new File(repoRoot, 'third_party/turnip'))
+if (ciJavaOnly) layout.buildDirectory.set(layout.projectDirectory.dir('build/ci-java-only'))
+def zstdRoot = System.getenv('ZSTD_ROOT')
+
+def releaseSigning = ['SRW_RELEASE_KEYSTORE', 'SRW_RELEASE_STORE_PASSWORD',
+                      'SRW_RELEASE_KEY_ALIAS', 'SRW_RELEASE_KEY_PASSWORD']
+        .collectEntries { [(it): System.getenv(it)] }
+def configuredReleaseSigning = releaseSigning.values().every { it }
+if (releaseSigning.values().any { it } && !configuredReleaseSigning) {
+    throw new GradleException('Incomplete release signing configuration: set all four SRW_RELEASE_* variables.')
+}
+if (configuredReleaseSigning && debugKeyRelease) {
+    throw new GradleException('Select either private release signing or -PsrwAllowDebugRelease=true, not both.')
+}
+if (ciJavaOnly && (localByogIcon || debugKeyRelease || configuredReleaseSigning)) {
+    throw new GradleException('The asset-free CI lane must not use BYOG icons or signing keys.')
+}
+if (localByogIcon && !(System.getenv('SRW_BYOG_ICON') && System.getenv('SRW_BYOG_ICON_SCRIPT'))) {
+    throw new GradleException('The debug-only BYOG icon requires SRW_BYOG_ICON and SRW_BYOG_ICON_SCRIPT.')
+}
+def localIconSrc = localByogIcon ? file(System.getenv('SRW_BYOG_ICON')) : null
+def localIconScript = localByogIcon ? file(System.getenv('SRW_BYOG_ICON_SCRIPT')) : null
+
+android {
+    namespace 'dev.wie.ps4recomp'
+    compileSdk 35
+    ndkVersion '28.2.13676358'
+
+    defaultConfig {
+        applicationId 'dev.wie.ps4recomp'
+        minSdk 26
+        targetSdk 34
+        versionCode 6
+        versionName '1.0.0'
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+
+        if (!ciJavaOnly) {
+            externalNativeBuild {
+                cmake {
+                    arguments '-DANDROID_STL=c++_shared',
+                            '-DANDROID_PLATFORM=android-26',
+                            '-DCMAKE_BUILD_TYPE=Release',
+                            "-DPS4RECOMP_ROOT=${repoRoot}",
+                            "-DPS4RECOMP_OUT_DIR=${recompOutDir}",
+                            "-DSDL3_ROOT=${sdl3Root}",
+                            "-DM0_SKIP_DESKTOP=ON",
+                            "-DFFMPEG_ROOT=${ffmpegRoot}",
+                            // D20: adrenotools hook libs staged here by CMake; Turnip ICD by copyTurnipJniLib.
+                            "-DPS4_STAGE_JNILIBS=${buildDir}/generated/driverHookJniLibs/arm64-v8a"
+                    if (zstdRoot) arguments "-DZSTD_ROOT=${zstdRoot}"
+                    abiFilters 'arm64-v8a'
+                }
+            }
+        }
+    }
+
+    sourceSets.main {
+        // SDLActivity and its Java glue live in the SDL3 source tree.
+        java.srcDirs += ["${sdl3Src}/android-project/app/src/main/java"]
+        if (!ciJavaOnly) {
+            jniLibs.srcDirs = ["${buildDir}/generated/sdl3JniLibs",
+                               "${buildDir}/generated/turnipJniLibs",
+                               "${buildDir}/generated/driverHookJniLibs"]
+        }
+        // Game data stays on the device; no local app0 source set.
+        assets.srcDirs = []
+    }
+    sourceSets.debug {
+        res.srcDirs = localByogIcon ? ["${buildDir}/generated/localPs4IconRes"] : ['src/fallbackRes']
+    }
+    sourceSets.release {
+        res.srcDirs = ['src/fallbackRes']
+    }
+
+    if (!ciJavaOnly) {
+        externalNativeBuild {
+            cmake {
+                path '../native/CMakeLists.txt'
+                version '3.31.6'
+            }
+        }
+    }
+
+    signingConfigs {
+        if (configuredReleaseSigning) {
+            localRelease {
+                storeFile file(releaseSigning.SRW_RELEASE_KEYSTORE)
+                storePassword releaseSigning.SRW_RELEASE_STORE_PASSWORD
+                keyAlias releaseSigning.SRW_RELEASE_KEY_ALIAS
+                keyPassword releaseSigning.SRW_RELEASE_KEY_PASSWORD
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+            jniDebuggable true
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            if (configuredReleaseSigning) {
+                signingConfig signingConfigs.localRelease
+            } else if (debugKeyRelease) {
+                logger.warn('WARNING: this SRW Android release variant is debug-key signed for local testing only. Do not distribute it.')
+                signingConfig signingConfigs.debug
+                versionNameSuffix '-debug-key'
+            }
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    lint {
+        abortOnError = false
+    }
+}
+
+// SDLActivity loads libSDL3.so before libmain.so.
+def copySdl3 = tasks.register('copySdl3JniLib', Copy) {
+    def sdl3Lib = file("${sdl3Root}/lib/libSDL3.so")
+    inputs.file(sdl3Lib)
+    doFirst {
+        if (!sdl3Lib.isFile()) {
+            throw new GradleException("libSDL3.so not found at ${sdl3Lib}. Build SDL3 for arm64-v8a or set SDL3_ROOT.")
+        }
+    }
+    from sdl3Lib
+    into "${buildDir}/generated/sdl3JniLibs/arm64-v8a"
+}
+// The ICD and the CMake driver hooks use independent staging directories so
+// syncing the ICD cannot delete the hook libraries.
+def copyTurnip = tasks.register('copyTurnipJniLib', Sync) {
+    def turnipSo = new File(turnipDir, 'libvulkan_freedreno.so')
+    inputs.file(turnipSo)
+    from(turnipSo)
+    into "${buildDir}/generated/turnipJniLibs/arm64-v8a"
+    doFirst {
+        if (!turnipSo.isFile()) {
+            throw new GradleException('Set TURNIP_ROOT to a directory containing libvulkan_freedreno.so.')
+        }
+    }
+}
+
+if (localByogIcon) {
+    def prepareLocalPs4Icon = tasks.register('prepareLocalPs4Icon', Exec) {
+        inputs.file(localIconSrc)
+        inputs.file(localIconScript)
+        outputs.dir("${buildDir}/generated/localPs4IconRes")
+        commandLine 'python3', localIconScript.absolutePath,
+                '--src', localIconSrc.absolutePath,
+                '--out', "${buildDir}/generated/localPs4IconRes"
+    }
+    tasks.matching { it.name == 'preDebugBuild' || it.name == 'mergeDebugResources' }.configureEach {
+        dependsOn prepareLocalPs4Icon
+    }
+}
+
+if (!ciJavaOnly) {
+    tasks.named('preBuild') {
+        dependsOn copySdl3
+        dependsOn copyTurnip
+    }
+}
