@@ -38,6 +38,7 @@ import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -136,6 +137,8 @@ public class MainActivity extends SDLActivity {
 
     private FrameLayout overlayRoot;
     private FrameLayout handleZone;
+    private LinearLayout workshopBar;
+    private TacticalInput tacticalInput;
     private ImageView edgeAnchorView;
     private BeaconPulseView beaconPulseView;
     private TextView beaconBanner;
@@ -251,6 +254,7 @@ public class MainActivity extends SDLActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyFullscreenImmersive();
         attachSurfaceGate();
+        if (mSurface != null) tacticalInput = new TacticalInput(mSurface, mainHandler, MainActivity::nativeSetButton);
 
         beaconSeen = guidePrefs.getBoolean(KEY_BEACON_SEEN, false);
         learnedMask = guidePrefs.getInt(KEY_LEARNED_MASK, 0) & GESTURE_ALL;
@@ -278,6 +282,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     public void onPause() {
+        cancelTacticalInput();
         // A pending back press and auto-skip input belong to this foreground session.
         lastBackPressedAt = -1;
         mainHandler.removeCallbacks(scenePollTask);
@@ -300,6 +305,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     public void onDestroy() {
+        cancelTacticalInput();
         mainHandler.removeCallbacksAndMessages(null);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
@@ -315,6 +321,7 @@ public class MainActivity extends SDLActivity {
         if (hasFocus) {
             applyFullscreenImmersive();
         } else {
+            cancelTacticalInput();
             trackGameplayTouch = false;
             if (radialView != null) radialView.cancelWheelGesture();
         }
@@ -527,7 +534,9 @@ public class MainActivity extends SDLActivity {
         skipBadgeLp.topMargin = dp(2);
         overlayRoot.addView(autoSkipBadgeView, skipBadgeLp);
 
-        // Layer 5: Aged Banpresto 5-Wing Mecha Iris Radial Command Menu.
+        buildWorkshopBar();
+
+        // The wheel stays above all other touch targets.
         radialView = new RadialCommandView(this);
         radialView.setVisibility(View.GONE);
         overlayRoot.addView(radialView, new FrameLayout.LayoutParams(
@@ -546,6 +555,46 @@ public class MainActivity extends SDLActivity {
 
         addContentView(overlayRoot, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void cancelTacticalInput() {
+        if (tacticalInput != null) tacticalInput.cancel();
+    }
+
+    private void buildWorkshopBar() {
+        workshopBar = new LinearLayout(this);
+        workshopBar.setVisibility(View.GONE);
+        workshopBar.setGravity(Gravity.CENTER);
+        addWorkshopAction("上一機", PAD_L1);
+        addWorkshopAction("−", 0x80);
+        addWorkshopAction("＋", 0x20);
+        addWorkshopAction("下一機", PAD_R1);
+        addWorkshopAction("返回", PAD_CROSS);
+        addWorkshopAction("確定", PAD_CIRCLE);
+        addWorkshopAction("收起", 0);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                Math.min(dp(462), getResources().getDisplayMetrics().widthPixels - dp(24)), dp(48),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        lp.bottomMargin = dp(4);
+        overlayRoot.addView(workshopBar, lp);
+    }
+
+    private void addWorkshopAction(String label, int key) {
+        TextView action = newStatusBadge();
+        action.setText(label);
+        action.setVisibility(View.VISIBLE);
+        action.setPadding(dp(5), 0, dp(5), 0);
+        action.setTextColor(key == PAD_CIRCLE ? CommandPainter.GOLD : CommandPainter.CYAN);
+        action.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (key == 0) {
+                workshopBar.setVisibility(View.GONE);
+                updateCoachBar(false);
+            } else {
+                nativePulseButton(key);
+            }
+        });
+        workshopBar.addView(action, new LinearLayout.LayoutParams(0, dp(48), 1f));
     }
 
     private FrameLayout.LayoutParams handleLayout(int scene) {
@@ -715,7 +764,7 @@ public class MainActivity extends SDLActivity {
 
     private void updateCoachBar(boolean radialOpen) {
         if (coachBar == null) return;
-        if (gamepadAttached) {
+        if (gamepadAttached || (workshopBar != null && workshopBar.getVisibility() == View.VISIBLE)) {
             coachBar.setVisibility(View.GONE);
             return;
         }
@@ -876,6 +925,7 @@ public class MainActivity extends SDLActivity {
     }
 
     private void openRadial() {
+        cancelTacticalInput();
         lastBackPressedAt = -1;
         mainHandler.removeCallbacks(anchorIdleRecessTask);
         dismissBeacon();
@@ -1203,7 +1253,7 @@ public class MainActivity extends SDLActivity {
     private final class RadialCommandView extends View {
         // 0: 2x/Smart Speed | 1: Skip Scene | 2: Global Command | 3: Unit Status | 4: Cycle Unit (L1/R1)
         // 5: Auto-Skip Battle (ON/OFF) | 6: Display Scale (Stretch -> Smart -> 16:9)
-        private static final int WING_COUNT = 7;
+        private static final int WING_COUNT = 8;
         private static final int VISIBLE_SLOTS = 5;
         private static final float MAX_SCROLL = (float) (WING_COUNT - VISIBLE_SLOTS);
         private final CommandPainter commands = new CommandPainter(dpf(1), sp(1));
@@ -1229,7 +1279,7 @@ public class MainActivity extends SDLActivity {
         private float openProgress = 0f; // 0 = closed, 1 = open
         private boolean opening = false;
 
-        // Rotary mechanical wheel scroll (0.0 = wings 0..4 visible, 2.0 = wings 2..6 visible).
+        // Rotary mechanical wheel scroll (0.0 = wings 0..4 visible, 3.0 = wings 3..7 visible).
         private float wheelScroll = 0f;
         private float downX = 0f, downY = 0f, downScroll = 0f;
         private boolean wheelDragging = false;
@@ -1459,11 +1509,13 @@ public class MainActivity extends SDLActivity {
                 case 6:
                     if (displayScaleMode == SCALE_FIT_16X9) return "原生 16:9";
                     return displayScaleMode == SCALE_SMART ? "畫面智能" : "畫面全屏";
+                case 7: return workshopBar.getVisibility() == View.VISIBLE ? "收起整備" : "整備操作";
                 default: throw new IllegalArgumentException("Unknown command");
             }
         }
 
         private int wingAccent(int i) {
+            if (i == 7 && workshopBar.getVisibility() == View.VISIBLE) return CommandPainter.CYAN;
             if ((i == 0 && speedMode == SPEED_MODE_2X) || (i == 5 && autoSkipBattle)
                     || (i == 6 && displayScaleMode == SCALE_FIT_16X9)) return CommandPainter.GOLD;
             if ((i == 0 && speedMode == SPEED_MODE_SMART)
@@ -1525,7 +1577,7 @@ public class MainActivity extends SDLActivity {
                 canvas.restore();
             }
 
-            // 3) 7-Wing Rotary Mecha Wheel sliding along 5-slot curved arc (+ metallic glint sweep).
+            // 3) Rotary Mecha Wheel sliding along 5-slot curved arc (+ metallic glint sweep).
             final float baseH = wingDrawHeight();
             for (int i = 0; i < WING_COUNT; i++) {
                 float slot = i - wheelScroll;
@@ -1825,9 +1877,9 @@ public class MainActivity extends SDLActivity {
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     cycleSpeedMode();
                     break;
-                case 1: // 跳過演出 / 縮放切換
+                case 1: // Dialogue can share the 3D scene flag with battle playback.
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                    nativePulseButton(PAD_OPTIONS);
+                    nativePulseButton(PAD_R1 | PAD_OPTIONS);
                     break;
                 case 2: // 全局指令（修正：SRW OG PS4 實機 SQUARE = 全局檢索/指令，TRIANGLE = 機體詳情）
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
@@ -1849,6 +1901,10 @@ public class MainActivity extends SDLActivity {
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     cycleDisplayScale();
                     return;
+                case 7:
+                    workshopBar.setVisibility(workshopBar.getVisibility() == View.VISIBLE
+                            ? View.GONE : View.VISIBLE);
+                    break;
                 default:
                     break;
             }
@@ -1891,6 +1947,7 @@ public class MainActivity extends SDLActivity {
      * Double-back backgrounds the task. Only explicit exit confirmation closes SDL.
      */
     private void handleSystemBack() {
+        cancelTacticalInput();
         if (radialView != null && radialView.isShowingOrOpening()) {
             lastBackPressedAt = -1;
             if (radialView.confirmExit) {
@@ -1926,7 +1983,7 @@ public class MainActivity extends SDLActivity {
 
     /**
      * Bidirectional Touch <-> Gamepad recovery + Tier 2 graduation + Tier 3 tactile feedback.
-     * Never consumes gameplay touches — SDL surface receives every touch event untouched.
+     * Route recognized single-finger actions once. Leave overlay controls and gamepads alone.
      */
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
@@ -1940,6 +1997,7 @@ public class MainActivity extends SDLActivity {
         }
 
         boolean overlayInteractive = (radialView != null && radialView.isShowingOrOpening())
+                || isTouchInsideView(workshopBar, ev.getRawX(), ev.getRawY())
                 || isTouchInsideView(handleZone, ev.getRawX(), ev.getRawY())
                 || isTouchInsideView(speedBadgeView, ev.getRawX(), ev.getRawY())
                 || isTouchInsideView(autoSkipBadgeView, ev.getRawX(), ev.getRawY());
@@ -2009,6 +2067,11 @@ public class MainActivity extends SDLActivity {
                     break;
             }
         }
+        if (tacticalInput != null && tacticalInput.dispatch(ev,
+                !overlayInteractive && !gamepadAttached,
+                displayScaleMode)) {
+            return true;
+        }
         return super.dispatchTouchEvent(ev);
     }
 
@@ -2075,7 +2138,10 @@ public class MainActivity extends SDLActivity {
                 return;
             }
             gamepadAttached = hide;
-            if (hide) trackGameplayTouch = false;
+            if (hide) {
+                cancelTacticalInput();
+                trackGameplayTouch = false;
+            }
             overlayRoot.setVisibility(hide ? View.GONE : View.VISIBLE);
             if (hide) {
                 closeAllPanelsImmediate();

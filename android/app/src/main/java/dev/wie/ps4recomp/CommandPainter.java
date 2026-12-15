@@ -117,6 +117,12 @@ final class CommandPainter {
                 glyph.lineTo(9, 0);
                 glyph.lineTo(4, 5);
                 break;
+            case 7: // Adjustment sliders
+                for (int y = -6; y <= 6; y += 6) {
+                    c.drawLine(-9, y, 9, y, ink);
+                    c.drawCircle(y == 0 ? 4 : -4, y, 2, ink);
+                }
+                break;
             case 6: // Aspect ratio
                 c.drawRoundRect(-10, -7, 10, 7, 1, 1, ink);
                 c.drawRect(-5, -3, 5, 3, ink);
