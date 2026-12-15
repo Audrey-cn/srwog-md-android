@@ -43,7 +43,7 @@
 #include "video_core/texture_cache/tile_manager.h"
 
 #include <android/log.h>
-#include <unordered_map>
+#include <array>
 
 extern "C" void m1c_note_texture_upload(void); // M1c: texture-upload counter (m1c_host.cpp)
 extern "C" uint64_t m1c_current_flip(void);    // M1c: per-flip tick for CPU-written texture polling
@@ -1242,18 +1242,28 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, Vi
             image.info.guest_size <= 4u * 1024u * 1024u &&
             Core::MemoryManager::GuestBase() != 0 &&
             image.info.guest_address + image.info.guest_size <= Core::MemoryManager::GuestSize()) {
-            static thread_local std::unordered_map<u64, u64> s_checked_flip;
-            const u64 cur_flip = m1c_current_flip();
-            auto& prev_flip = s_checked_flip[image.image_uid];
-            if (prev_flip != cur_flip) {
-                prev_flip = cur_flip;
-                const u8* host = Core::MemoryManager::HostPtr(image.info.guest_address);
-                const u64 h = XXH3_64bits(host, image.info.guest_size);
-                if (image.hash != 0 && image.hash != h) {
-                    image.flags |= ImageFlagBits::CpuDirty;
-                    image.hash = h;
-                } else if (image.hash == 0) {
-                    image.hash = h;
+            // Limit the poll table to the current working set. A collision
+            // costs another check, never a missed write to a different image.
+            struct Poll { u64 uid, flip, baseline; };
+            static thread_local std::array<Poll, 2048> polls{};
+            auto& poll = polls[image.image_uid % polls.size()];
+            const u64 flip = m1c_current_flip();
+            if (poll.uid != image.image_uid || poll.flip != flip) {
+                // Only recently changing planes benefit from hashing inside
+                // RefreshImage, after readbacks. Static textures should keep
+                // the lock-free clean path even if they are large.
+                const bool streaming = poll.uid == image.image_uid && poll.baseline &&
+                                       image.hash && poll.baseline != image.hash;
+                poll = {image.image_uid, flip, image.hash};
+                if (streaming && image.info.guest_size >= 64_KB && image.info.guest_samples == 1 &&
+                    False(image.flags & ImageFlagBits::Aliased)) {
+                    std::atomic_ref<u32>(reinterpret_cast<u32&>(image.flags))
+                        .fetch_or(static_cast<u32>(ImageFlagBits::MaybeCpuDirty), std::memory_order_release);
+                } else {
+                    const u8* host = Core::MemoryManager::HostPtr(image.info.guest_address);
+                    const u64 hash = XXH3_64bits(host, image.info.guest_size);
+                    if (image.hash && image.hash != hash) image.flags |= ImageFlagBits::CpuDirty;
+                    image.hash = hash;
                 }
             }
         }
@@ -1348,7 +1358,6 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
 }
 
 void TextureCache::RefreshImage(Image& image) {
-    m1c_note_texture_upload(); // M1c M1C_TRACE: counts guest->GPU texture uploads
     if (False(image.flags & ImageFlagBits::Dirty) || image.info.guest_samples > 1) {
         return;
     }
@@ -1360,7 +1369,7 @@ void TextureCache::RefreshImage(Image& image) {
     TRACE_HINT(fmt::format("{:x}:{:x}", image.info.guest_address, image.info.guest_size));
 
     if (True(image.flags & ImageFlagBits::MaybeCpuDirty) &&
-        False(image.flags & ImageFlagBits::CpuDirty)) {
+        False(image.flags & (ImageFlagBits::CpuDirty | ImageFlagBits::GpuDirty))) {
         // A neighboring write can untrack the image's entire page before a later
         // write reaches its texels. Compare the same full allocation hashed by
         // the last refresh; a prefix can miss palette updates beyond texel 8.
@@ -1467,6 +1476,7 @@ void TextureCache::RefreshImage(Image& image) {
         copy.bufferOffset += offset;
     }
 
+    m1c_note_texture_upload();
     runtime.UploadImage(&image, buffer, image_copies);
 }
 

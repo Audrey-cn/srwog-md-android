@@ -216,80 +216,8 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
         .levelCount = 1,
         .layerCount = 1,
     };
-    const std::array<vk::RenderingAttachmentInfo, 1> attachments{{
-        {
-            .imageView = frame.image_view,
-            .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
-            // The full-screen triangle writes RGBA without blending or discards.
-            .loadOp = vk::AttachmentLoadOp::eDontCare,
-            .storeOp = vk::AttachmentStoreOp::eStore,
-        },
-    }};
-    const vk::RenderingInfo rendering_info{
-        .renderArea{
-            .extent{
-                .width = frame.width,
-                .height = frame.height,
-            },
-        },
-        .layerCount = 1,
-        .colorAttachmentCount = attachments.size(),
-        .pColorAttachments = attachments.data(),
-    };
-
-    vk::DescriptorImageInfo image_info{
-        .sampler = *sampler,
-        .imageView = input,
-        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
-    };
-
-    const std::array set_writes{
-        vk::WriteDescriptorSet{
-            .dstSet = VK_NULL_HANDLE,
-            .dstBinding = 0,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType = vk::DescriptorType::eCombinedImageSampler,
-            .pImageInfo = &image_info,
-        },
-    };
-
-    cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline);
-
-    const std::array viewports = {
-        vk::Viewport{
-            .width = static_cast<float>(frame.width),
-            .height = static_cast<float>(frame.height),
-            .minDepth = 0.0f,
-            .maxDepth = 1.0f,
-        },
-    };
-
-    cmdbuf.setViewport(0, viewports);
-    cmdbuf.setScissor(0, vk::Rect2D{
-                             .extent{
-                                 .width = frame.width,
-                                 .height = frame.height,
-                             },
-                         });
-
-    const float cas_str = std::clamp(Ps4RtGraphics::AndroidCasStrength.load(std::memory_order_relaxed), 0.0f, 1.0f);
-    const AndroidPostProcessPush push{
-        .gamma = settings.gamma,
-        .hdr = settings.hdr,
-        .srgb_input = settings.srgb_input,
-        .cas_strength = cas_str,
-        .texel_x = input_size.width > 0 ? (1.0f / static_cast<float>(input_size.width)) : 0.0f,
-        .texel_y = input_size.height > 0 ? (1.0f / static_cast<float>(input_size.height)) : 0.0f,
-    };
-
-    cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, *pipeline_layout, 0, set_writes);
-    cmdbuf.pushConstants(*pipeline_layout, vk::ShaderStageFlagBits::eFragment, 0,
-                         sizeof(AndroidPostProcessPush), &push);
-
-    cmdbuf.beginRendering(rendering_info);
-    cmdbuf.draw(3, 1, 0, 0);
-    cmdbuf.endRendering();
+    const vk::Extent2D extent{frame.width, frame.height};
+    Draw(cmdbuf, input, input_size, frame.image_view, extent, vk::Rect2D{{0, 0}, extent}, &settings);
 
     const auto post_barrier = vk::ImageMemoryBarrier2{
         .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
@@ -310,6 +238,81 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
     if (EmulatorSettings.IsVkHostMarkersEnabled()) {
         cmdbuf.endDebugUtilsLabelEXT();
     }
+}
+
+void PostProcessingPass::Composite(vk::CommandBuffer cmd, vk::ImageView input,
+                                   vk::ImageView output, vk::Extent2D extent, vk::Rect2D viewport) {
+    Draw(cmd, input, {}, output, extent, viewport, nullptr);
+}
+
+void PostProcessingPass::Draw(vk::CommandBuffer cmdbuf, vk::ImageView input,
+                              vk::Extent2D input_size, vk::ImageView output, vk::Extent2D extent,
+                              vk::Rect2D viewport, const Settings* processing) {
+    // A full-screen post-process overwrites RGBA. With bars, initialize black
+    // on tile load and store the composed image once, without a transfer clear.
+    const vk::RenderingAttachmentInfo attachment{
+        .imageView = output,
+        .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+        .loadOp = processing ? vk::AttachmentLoadOp::eDontCare : vk::AttachmentLoadOp::eClear,
+        .storeOp = vk::AttachmentStoreOp::eStore,
+        .clearValue = vk::ClearValue{vk::ClearColorValue{std::array<float, 4>{0, 0, 0, 1}}},
+    };
+    const vk::RenderingInfo rendering_info{
+        .renderArea = {.extent = extent},
+        .layerCount = 1,
+        .colorAttachmentCount = 1,
+        .pColorAttachments = &attachment,
+    };
+    vk::DescriptorImageInfo image_info{
+        .sampler = *sampler,
+        .imageView = input,
+        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+    };
+
+    const std::array set_writes{
+        vk::WriteDescriptorSet{
+            .dstSet = VK_NULL_HANDLE,
+            .dstBinding = 0,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+            .pImageInfo = &image_info,
+        },
+    };
+
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline);
+
+    const vk::Viewport area{
+        .x = static_cast<float>(viewport.offset.x),
+        .y = static_cast<float>(viewport.offset.y),
+        .width = static_cast<float>(viewport.extent.width),
+        .height = static_cast<float>(viewport.extent.height),
+        .minDepth = 0.0f,
+        .maxDepth = 1.0f,
+    };
+    cmdbuf.setViewport(0, area);
+    cmdbuf.setScissor(0, viewport);
+
+    // The shader's HDR passthrough returns the sampled RGBA unchanged. During
+    // composition the source already includes gamma and optional sharpening.
+    AndroidPostProcessPush push{.gamma = 1.f, .hdr = 1};
+    if (processing) {
+        push.gamma = processing->gamma;
+        push.hdr = processing->hdr;
+        push.srgb_input = processing->srgb_input;
+        push.cas_strength = std::clamp(
+            Ps4RtGraphics::AndroidCasStrength.load(std::memory_order_relaxed), 0.f, 1.f);
+        push.texel_x = input_size.width ? 1.f / input_size.width : 0.f;
+        push.texel_y = input_size.height ? 1.f / input_size.height : 0.f;
+    }
+
+    cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, *pipeline_layout, 0, set_writes);
+    cmdbuf.pushConstants(*pipeline_layout, vk::ShaderStageFlagBits::eFragment, 0,
+                         sizeof(AndroidPostProcessPush), &push);
+
+    cmdbuf.beginRendering(rendering_info);
+    cmdbuf.draw(3, 1, 0, 0);
+    cmdbuf.endRendering();
 }
 
 } // namespace Vulkan::HostPasses

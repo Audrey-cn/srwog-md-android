@@ -248,6 +248,11 @@ target_compile_options(shadps4_core PUBLIC
 # concern for our static lib. Host libc++ already provides them.
 if(ANDROID)
     target_compile_definitions(shadps4_core PUBLIC _LIBCPP_ENABLE_EXPERIMENTAL=1)
+    # libmain and the guest already require ARMv8.5-A. Use its LSE subset for
+    # GPU worker atomics instead of calling the per-operation dispatch helpers.
+    if(CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+        target_compile_options(shadps4_core PRIVATE -march=armv8-a+lse)
+    endif()
 endif()
 
 # --- D20 (logs/decisions.md): rootless Turnip dual-track loader ------------------

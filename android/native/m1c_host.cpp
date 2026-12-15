@@ -23,6 +23,7 @@
 
 #include <android/log.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdarg>
@@ -294,6 +295,35 @@ void m1c_pump(void *) {
     }
 }
 
+// Keep a short local history even when Android rotates logcat. The heartbeat
+// thread handles file I/O, never the render thread or the onPause callback.
+using History = std::array<std::array<char, 384>, 48>;
+History g_history{};
+std::mutex g_history_mutex;
+size_t g_history_count{};
+std::string g_history_path;
+
+void save_frame_history() {
+    static size_t saved = 0;
+    size_t count;
+    History snapshot;
+    {
+        std::lock_guard lk(g_history_mutex);
+        count = g_history_count;
+        if (count == saved) return;
+        snapshot = g_history;
+    }
+    const auto tmp = g_history_path + ".tmp";
+    if (FILE* fp = std::fopen(tmp.c_str(), "w")) {
+        for (size_t i = count - std::min(count, snapshot.size()); i < count; ++i) {
+            std::fprintf(fp, "%s\n", snapshot[i % snapshot.size()].data());
+        }
+        const bool ok = !std::ferror(fp);
+        if (std::fclose(fp) == 0 && ok && std::rename(tmp.c_str(), g_history_path.c_str()) == 0)
+            saved = count;
+    }
+}
+
 // M1d observability (AGENTS.md §7.4.2): a heartbeat that names which pipeline froze when
 // the guest stops flipping (HOME-cycle stall forensics). Logs only on change or when the
 // flip counter is idle for >2 s while the host is ready.
@@ -305,6 +335,7 @@ void m1c_heartbeat() {
     int idle_rounds = 0;
     while (g_host_ready.load(std::memory_order_acquire) && g_window_open.load()) {
         SDL_Delay(2000);
+        if (ps4_android_lifecycle_is_background()) save_frame_history();
         Snap s{g_flips.load(),        g_submits.load(),
                g_draw_packets.load(), g_compute_submits.load(),
                g_eop_wakes.load(),    g_texture_uploads.load(),
@@ -318,6 +349,11 @@ void m1c_heartbeat() {
             last = s;
         } else {
             idle_rounds++;
+        }
+        // A paused display intentionally stops delivering flips.
+        if (ps4_android_lifecycle_is_background()) {
+            idle_rounds = 0;
+            continue;
         }
         // Report a stall once the counters have been idle for >= 6 s (3 rounds).
         if (idle_rounds == 3) {
@@ -344,6 +380,15 @@ void m1c_heartbeat() {
 // so M1C_TRACE can report texture-upload volume without a new work copy of pipeline code.
 // Shader compile success/failure is read from the existing logcat PS4RT_GPU sink
 // (src/log_android.cpp) — no extra counter is invented here.
+extern "C" void m1c_note_present_window(const char* stats) {
+    std::lock_guard lk(g_history_mutex);
+    auto& row = g_history[g_history_count++ % g_history.size()];
+    std::snprintf(row.data(), row.size(), "[PRESENT] flip=%llu scene=%d mult=%u rate=%d %s",
+                  (unsigned long long)g_flips.load(), g_scene_state.load(), ps4_vblank_speed(),
+                  g_guest_flip_rate.load(), stats);
+    __android_log_print(ANDROID_LOG_INFO, kTag, "%s", row.data());
+}
+
 extern "C" void m1c_note_texture_upload(void) { g_texture_uploads.fetch_add(1); }
 extern "C" uint64_t m1c_current_flip(void) { return g_flips.load(std::memory_order_relaxed); }
 extern "C" int ps4_android_get_scene_state(void) {
@@ -525,6 +570,7 @@ extern "C" int m1c_guest_main(int argc, char **argv, const char *base) {
             },
             &cmp_uid[pipe]);
     }
+    g_history_path = std::string(base) + "/frame-times.log";
     g_host_ready.store(true);
     M1C_ALWAYS("GPU host ready; starting guest (%s)", base);
     std::thread(m1c_heartbeat).detach(); // M1d stall watchdog (AGENTS.md §7.4.2)
