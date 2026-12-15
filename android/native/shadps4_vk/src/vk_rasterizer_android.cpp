@@ -3274,9 +3274,8 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     const bool android_scale = AndroidRenderScaleActive(*scene_targets);
     bool reduced = ((scene_started && upscaler->RasterScaling()) || android_scale) &&
                    key.num_samples == 1;
-    // native size (see NoteFrameStart).
-
-    
+    // Native draws never bind proxy attachments. Stop checking as soon as any
+    // attachment rules out scaling, but keep Observe above for live size changes.
     // Only this pass's attachments: slots past the mask's width keep earlier passes' targets,
     // often the G-buffer images the lighting passes sample (bound), which kept those native.
     const u32 num_attachments = Ps4RtToggle::Disabled(Ps4RtToggle::SceneAttachmentsOnly)
@@ -3296,20 +3295,19 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         }
         return *pass_size == proxy && *pass_native_size == nat;
     };
-    for (u32 cb = 0; cb < num_attachments; ++cb) {
+    for (u32 cb = 0; reduced && cb < num_attachments; ++cb) {
         const auto& [id, desc] = cb_descs[cb];
         if (id) {
             const auto& image = texture_cache.GetImage(id);
             // Mip levels of eligible chains have their own proxies (SceneTargets::Get).
-            if (!scene_targets->Eligible(image) || image.binding.is_bound ||
-                image.binding.needs_rebind || desc.view_info.range.base.layer ||
-                !same_size(image, desc.view_info.range.base.level)) reduced = false;
-            
+            reduced = !image.binding.is_bound && !image.binding.needs_rebind &&
+                      !desc.view_info.range.base.layer && scene_targets->Eligible(image) &&
+                      same_size(image, desc.view_info.range.base.level);
         }
     }
-    if (db_desc.first && (!scene_targets->Eligible(texture_cache.GetImage(db_desc.first)) ||
-                          !same_size(texture_cache.GetImage(db_desc.first), 0))) {
-        reduced = false;
+    if (reduced && db_desc.first) {
+        const auto& depth = texture_cache.GetImage(db_desc.first);
+        reduced = scene_targets->Eligible(depth) && same_size(depth, 0);
     }
     if (!pass_size) {
         reduced = false;

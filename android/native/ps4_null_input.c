@@ -1,14 +1,7 @@
-/*
- * M0 null input backend (libScePad + libSceKeyboard) for Android.
- *
- * The macOS implementations are Objective-C over GameController/AppKit (ps4_pad.m,
- * ps4_keyboard.m). M0 provides the same guest ABI with a neutral, always-connected pad so the
- * game's pad discovery and reads succeed without input. Touch/motion stay zero.
- *
- * M1: replace with SDL gamepad state (SDL_GetGamepadState) and SDL keyboard events, keeping
- * these shim names and the scePad* semantics.
- */
+/* Android ScePad backend. The UI publishes a complete X/Y pair in one store
+ * so the guest cannot see a mix of axes from two different touch events. */
 #include "ps4_pad.h"
+#include "ps4_pad_map.h"
 #include "ps4_keyboard.h"
 #include <pthread.h>
 
@@ -19,11 +12,41 @@
 #include <string.h>
 #include <time.h>
 
+static _Atomic uint32_t g_left_stick = 0x8080;
+
+void ps4_android_input_set_left_stick(uint8_t x, uint8_t y) {
+    atomic_store_explicit(&g_left_stick, (uint32_t)x | ((uint32_t)y << 8), memory_order_relaxed);
+}
+
+// Held hardware buttons and timed touch commands have different lifetimes.
 static _Atomic uint32_t g_live_buttons = 0;
 /* Per-button expiration preserves overlaps without extending other buttons.
    Serialize update and snapshot as one operation over the whole pulse mask. */
 static pthread_mutex_t g_pulse_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_pulse_deadlines[32];
+// One coherent snapshot for both sticks, triggers, hats and held keys.
+static ps4_pad_mapped g_gamepad = {.lx = 128, .ly = 128, .rx = 128, .ry = 128};
+
+void ps4_android_input_set_gamepad(uint32_t buttons, float lx, float ly, float rx,
+                                   float ry, float l2, float r2) {
+    // Android Y increases downwards, the shared mapper accepts Y-up.
+    const ps4_pad_gc_input input = {
+        .lx = lx, .ly = -ly, .rx = rx, .ry = -ry, .l2 = l2, .r2 = r2,
+        .l2_pressed = (buttons & ORBIS_PAD_BUTTON_L2) != 0,
+        .r2_pressed = (buttons & ORBIS_PAD_BUTTON_R2) != 0,
+    };
+    ps4_pad_cal cal = {0};
+    ps4_pad_mapped mapped;
+    ps4_pad_map(PS4_PAD_KIND_GENERIC, PS4_PAD_LAYOUT_POSITION, &input, &cal, &mapped);
+    mapped.buttons |= buttons;
+    pthread_mutex_lock(&g_pulse_mu);
+    g_gamepad = mapped;
+    pthread_mutex_unlock(&g_pulse_mu);
+}
+
+// TacticalInput owns one pressed key at a time, independent of the wheel.
+static uint32_t g_touch_button;
+static uint64_t g_touch_until;
 
 /* Multi-step non-blocking repeat queue for Blueprint C Layer 2 short menu hops. */
 static pthread_mutex_t g_rep_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -78,6 +101,19 @@ void ps4_android_input_pulse_buttons(uint32_t mask, uint32_t duration_ms) {
     __android_log_print(ANDROID_LOG_INFO, "M1C_INPUT", "pulse_buttons mask=0x%x ms=%u", mask, duration_ms);
 }
 
+// Match TacticalInput.press(). A stalled UI thread must not turn a single
+// confirm into a held button. Cancellation may still release it early.
+void ps4_android_input_set_touch_buttons(uint32_t mask, int down) {
+    pthread_mutex_lock(&g_pulse_mu);
+    if (down) {
+        g_touch_button = mask;
+        g_touch_until = pad_now_us() + 68000;
+    } else {
+        g_touch_button &= ~mask;
+    }
+    pthread_mutex_unlock(&g_pulse_mu);
+}
+
 #define MAX_PAD_HANDLES 4
 #define SHIM_RET_CODE(code) do { ctx->rax = (uint64_t)(int64_t)(int32_t)(uint32_t)(code); SHIM_RETURN(); } while (0)
 
@@ -129,7 +165,10 @@ int32_t scePadReadState(int32_t handle, OrbisPadData *data) {
     memset(data, 0, sizeof(*data));
     pthread_mutex_lock(&g_pulse_mu);
     const uint64_t now = pad_now_us();
-    uint32_t buttons = atomic_load_explicit(&g_live_buttons, memory_order_relaxed);
+    const ps4_pad_mapped pad = g_gamepad;
+    const uint32_t held = pad.buttons | atomic_load_explicit(&g_live_buttons, memory_order_relaxed);
+    uint32_t buttons = held;
+    if (now < g_touch_until) buttons |= g_touch_button;
     for (unsigned bit = 0; bit < 32; ++bit) {
         if (now < g_pulse_deadlines[bit]) buttons |= UINT32_C(1) << bit;
     }
@@ -151,13 +190,23 @@ int32_t scePadReadState(int32_t handle, OrbisPadData *data) {
         }
     }
     pthread_mutex_unlock(&g_rep_mu);
+    // Independent touch pulses (next unit, confirm, story skip) must never
+    // synthesize fast-forward. Preserve an intentional hardware chord.
+    const uint32_t fast = ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_CIRCLE;
+    if ((buttons & fast) == fast && (held & fast) != fast) {
+        buttons &= ~(held & ORBIS_PAD_BUTTON_CIRCLE ? ORBIS_PAD_BUTTON_R1 : ORBIS_PAD_BUTTON_CIRCLE);
+    }
     const uint32_t prev = atomic_exchange_explicit(&g_last_logged_buttons, buttons, memory_order_relaxed);
     if (buttons != prev) {
         __android_log_print(ANDROID_LOG_INFO, "M1C_INPUT", "scePadReadState delivered buttons=0x%x", buttons);
     }
     data->buttons = buttons;
-    data->leftStick.x = data->leftStick.y = 0x80;
-    data->rightStick.x = data->rightStick.y = 0x80;
+    const uint32_t axes = atomic_load_explicit(&g_left_stick, memory_order_relaxed);
+    data->leftStick = axes == 0x8080 ? (stick){pad.lx, pad.ly}
+                                    : (stick){(uint8_t)axes, (uint8_t)(axes >> 8)};
+    data->rightStick = (stick){pad.rx, pad.ry};
+    data->analogButtons.l2 = pad.l2 ? pad.l2 : (buttons & ORBIS_PAD_BUTTON_L2 ? 255 : 0);
+    data->analogButtons.r2 = pad.r2 ? pad.r2 : (buttons & ORBIS_PAD_BUTTON_R2 ? 255 : 0);
     data->connected = 1;
     data->count = 1;
     data->timestamp = now;

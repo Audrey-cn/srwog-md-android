@@ -109,7 +109,8 @@ public:
 
     Frame* PrepareBlankFrame(bool present_thread);
 
-    void Present(Frame* frame, bool is_reusing_frame = false, bool is_game_frame = true);
+    void Present(Frame* frame, bool is_reusing_frame = false, bool is_game_frame = true,
+                 void (*submitted)() = nullptr);
     /// ps4rt: a black frame with the loading screen (Ps4RtOverlay::SetLoading) only.
     void PresentLoadingFrame();
     Frame* PrepareLastFrame();

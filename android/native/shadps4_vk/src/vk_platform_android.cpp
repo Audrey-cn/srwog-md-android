@@ -49,6 +49,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -64,6 +65,7 @@
 #include "video_core/renderer_vulkan/vk_platform.h"
 
 #if defined(__ANDROID__)
+#include "android_gpu_tier.h"
 #include <android/native_window.h>
 #include <jni.h>
 #include <sys/stat.h>
@@ -241,6 +243,8 @@ static bool StageCustomTurnipDriver(const std::string& files_dir, const std::str
 // Qualcomm Adreno detection: ro.hardware.egl / ro.hardware.vulkan contain
 // "adreno" (live evidence on marble 2026-12-13: both = "adreno", ro.board.platform
 // = "taro"; adb getprop, 已证实).
+static int ExtractAdrenoSeries(std::string_view name);
+
 static bool SystemIsAdreno() {
     char value[PROP_VALUE_MAX] = {};
     const char* keys[] = {"ro.hardware.egl", "ro.hardware.vulkan", "ro.hardware.chipname"};
@@ -324,7 +328,8 @@ static VulkanLoader LoadVulkanLoader() {
 #if defined(__ANDROID__)
     std::string sys_name;
     const uint32_t device_version = ProbeLoaderDevice(system_gpa, &sys_name);
-    const bool adreno = SystemIsAdreno();
+    // Device name also identifies Adreno when vendor system properties omit it.
+    const bool adreno = SystemIsAdreno() || ExtractAdrenoSeries(sys_name) > 0;
     LOG_INFO(Render_Vulkan, "D20 probe: system instance {}.{}, device {}.{} ('{}'), adreno={}",
              VK_VERSION_MAJOR(version), VK_VERSION_MINOR(version),
              VK_VERSION_MAJOR(device_version), VK_VERSION_MINOR(device_version), sys_name, adreno);
@@ -802,18 +807,6 @@ bool ProbeDeviceCapabilities() {
     return ok;
 }
 
-struct AndroidGpuTierInfo {
-    std::string device_name;
-    std::string tier_name;
-    uint32_t vendor_id = 0;
-    uint32_t device_id = 0;
-    int default_scale_h = 720;
-    float default_cas = 0.25f;
-    int default_af = 8;
-    bool af_supported = false;
-    float max_af = 1.0f;
-};
-
 static int ExtractAdrenoSeries(std::string_view name) {
     // Look for "adreno" followed by digits (e.g. "Turnip Adreno (TM) 725" -> 725,
     // "Adreno (TM) 840" -> 840). Returns 0 if not an Adreno string.
@@ -877,6 +870,7 @@ AndroidGpuTierInfo DetectAndroidGpuTier() {
             info.default_af = info.af_supported ? std::min(8, static_cast<int>(info.max_af)) : 0;
 
             const int adreno_series = ExtractAdrenoSeries(info.device_name);
+            info.async_present = loader.turnip && adreno_series == 840;
             if (adreno_series >= 800 || properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
                 // Flagship tier (e.g. K90 Adreno 840): native 1080p + 8x AF, CAS off by default.
                 info.tier_name = "FLAGSHIP_1080P";

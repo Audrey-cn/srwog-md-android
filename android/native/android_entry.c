@@ -314,7 +314,25 @@ JNIEXPORT void JNICALL Java_dev_wie_ps4recomp_MainActivity_nativeMarkSurfaceStal
  * 0x2000 CIRCLE, 0x4000 CROSS, 0x1000 TRIANGLE, 0x8000 SQUARE, 0x0008 OPTIONS,
  * 0x0400 L1, 0x0800 R1, 0x0100 L2, 0x0200 R2, 0x0010/0x0020/0x0040/0x0080 dpad. */
 extern void ps4_android_input_pulse_buttons(uint32_t mask, uint32_t duration_ms);
-extern void ps4_android_input_set_buttons(uint32_t mask, int down);
+extern void ps4_android_input_set_touch_buttons(uint32_t mask, int down);
+
+extern void ps4_android_input_set_gamepad(uint32_t buttons, float lx, float ly, float rx,
+                                          float ry, float l2, float r2);
+
+JNIEXPORT void JNICALL Java_dev_wie_ps4recomp_MainActivity_nativeSetGamepad(
+    JNIEnv *env, jclass clazz, jint buttons, jfloat lx, jfloat ly, jfloat rx, jfloat ry,
+    jfloat l2, jfloat r2) {
+    (void)env; (void)clazz;
+    ps4_android_input_set_gamepad((uint32_t)buttons, lx, ly, rx, ry, l2, r2);
+}
+
+extern void ps4_android_input_set_left_stick(uint8_t x, uint8_t y);
+
+JNIEXPORT void JNICALL Java_dev_wie_ps4recomp_MainActivity_nativeSetLeftStick(
+    JNIEnv *env, jclass clazz, jint x, jint y) {
+    (void)env; (void)clazz;
+    ps4_android_input_set_left_stick((uint8_t)x, (uint8_t)y);
+}
 
 JNIEXPORT void JNICALL Java_dev_wie_ps4recomp_MainActivity_nativePulseButton(
     JNIEnv *env, jclass clazz, jint mask) {
@@ -325,7 +343,7 @@ JNIEXPORT void JNICALL Java_dev_wie_ps4recomp_MainActivity_nativePulseButton(
 JNIEXPORT void JNICALL Java_dev_wie_ps4recomp_MainActivity_nativeSetButton(
     JNIEnv *env, jclass clazz, jint mask, jboolean down) {
     (void)env; (void)clazz;
-    ps4_android_input_set_buttons((uint32_t)mask, down ? 1 : 0);
+    ps4_android_input_set_touch_buttons((uint32_t)mask, down ? 1 : 0);
 }
 
 /* M3 (2026-12-14) 画面比例实时热切换 -> Ps4RtGraphics::DisplayScaleMode
@@ -379,6 +397,8 @@ JNIEXPORT jint JNICALL Java_dev_wie_ps4recomp_MainActivity_nativeGetSceneState(
 /* M1c Phase 3B: shadPS4 Liverpool/Presenter + pumped guest (docs/13 §3 contracts). */
 #include "m1c_host.h"
 
+extern void ps4_android_enable_save_picker(void);
+
 __attribute__((visibility("default")))
 int SDL_main(int argc, char **argv) {
     /* M1c Phase3A: Android 8 GB memory waterline (总工程师). The desktop default
@@ -405,5 +425,6 @@ int SDL_main(int argc, char **argv) {
     if (arg_value(argc, argv, "--m0-null-guest")) {
         return android_run(base);
     }
+    ps4_android_enable_save_picker();
     return m1c_guest_main(argc, argv, base);
 }

@@ -5,6 +5,7 @@
 // descriptors, the events VideoOut and GnmDriver register and trigger, kqueue/kevent, and a
 // deleted queue waking its waiters.
 #include "ps4_equeue.h"
+#include "ps4_video_event.h"
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -269,6 +270,29 @@ static void test_library(void) {
     CHECK(ps4_equeue_add_event(eq, 6, ORBIS_KERNEL_EVFILT_VIDEO_OUT, ORBIS_KERNEL_EV_ADD, 0, 0, 0x88) == 0);
     CHECK(ps4_equeue_trigger_event(eq, 6, ORBIS_KERNEL_EVFILT_VIDEO_OUT, 1));
     CHECK(poll_q(eq, ev, 4) == 1 && ev[0].udata == UD(0x88));
+    // A steady 60 Hz stream must advance the guest once per tick, even at 16, 32, ...
+    const int16_t video = ORBIS_KERNEL_EVFILT_VIDEO_OUT;
+    CHECK(ps4_equeue_add_event(eq, 7, video, ORBIS_KERNEL_EV_ADD, 0, 0, 0) == 0);
+    for (uint64_t tick = 1; tick <= 60; tick++) {
+        CHECK(ps4_equeue_trigger_event(eq, 7, video, ps4_video_event_pack(tick, 0x1abc, 1)));
+        CHECK(poll_q(eq, ev, 4) == 1 && ev[0].ident == 7);
+        CHECK((uint64_t)ev[0].data == ((tick << 16) | 0x1abc));
+        CHECK(ps4_video_event_count(ev[0].data) == 1);
+    }
+    // Two wakeups spanning five ticks. The latest timestamp and sequence survive coalescing.
+    CHECK(ps4_equeue_trigger_event(eq, 7, video, ps4_video_event_pack(62, 1, 2)));
+    CHECK(ps4_equeue_trigger_event(eq, 7, video, ps4_video_event_pack(65, 2, 3)));
+    CHECK(poll_q(eq, ev, 4) == 1 && ev[0].data == 0x415002);
+    CHECK(poll_q(eq, ev, 4) == -1);
+    CHECK(ps4_equeue_trigger_event(eq, 7, video, ps4_video_event_pack(78, 3, 13)));
+    CHECK(ps4_equeue_trigger_event(eq, 7, video, ps4_video_event_pack(81, 4, 3)));
+    CHECK(poll_q(eq, ev, 4) == 1 && ev[0].data == 0x51f004);
+    CHECK(ps4_video_event_pack(0, 0, 256) == 0xf000);
+    CHECK(ps4_equeue_trigger_event(eq, 7, video, ps4_video_event_pack(82, 5, 1)));
+    CHECK(poll_q(eq, ev, 4) == 1 && ev[0].data == 0x521005);
+    CHECK(ps4_equeue_trigger_event(eq, 6, video, ps4_video_event_pack(11, 9, 1)));
+    CHECK(ps4_equeue_trigger_event(eq, 6, video, ps4_video_event_pack(UINT64_MAX, 10, 1)));
+    CHECK(poll_q(eq, ev, 4) == 1 && (uint64_t)ev[0].data == UINT64_C(0xffffffffffff200a));
     CHECK(ps4_equeue_remove_event(eq, 6, ORBIS_KERNEL_EVFILT_VIDEO_OUT));
     CHECK(!ps4_equeue_remove_event(eq, 6, ORBIS_KERNEL_EVFILT_VIDEO_OUT));
     // A GnmDriver event: its data is the event type the interrupt passes.

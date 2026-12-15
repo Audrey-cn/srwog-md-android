@@ -108,7 +108,7 @@ set(INCLUDES
     "${GEN_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${PS4RECOMP_ROOT}/3rdparty/libatrac9/C/src"
-    "${PS4RECOMP_ROOT}/third_party/minimp3"
+    "${PS4RECOMP_ROOT}/3rdparty/minimp3"
     "${SDL3_ROOT}/include"
 )
 # The CLI adds every runtime directory as an include directory; mirror that.

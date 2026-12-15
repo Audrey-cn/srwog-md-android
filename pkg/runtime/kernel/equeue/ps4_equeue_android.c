@@ -25,6 +25,7 @@
 //   with EFAULT for a null timespec and EINVAL for a bad one (as in ps4_equeue.c).
 
 #include "ps4_equeue.h"
+#include "ps4_video_event.h"
 #include "ps4_vfs.h"
 #include <errno.h>
 #include <poll.h>
@@ -411,6 +412,8 @@ static bool trigger_locked(Equeue *q, uint64_t ident, int16_t filter, int64_t da
             e->ev.udata = (void *)(uintptr_t)data;
         else if (is_timer_filter(filter))
             e->ev.data++;
+        else if (filter == ORBIS_KERNEL_EVFILT_VIDEO_OUT)
+            e->ev.data = (int64_t)ps4_video_event_merge(e->ev.data, data);
         else
             e->ev.data = data;
         found = true;

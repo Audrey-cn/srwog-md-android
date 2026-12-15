@@ -23,7 +23,7 @@ set(SHADPS4_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../upstream/SRWOGMDRec
 set(TP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../third_party" CACHE PATH "vendored third-party")
 # SDL3 headers only (shim/sdl_window.h -> ps4rt_window_size.h includes <SDL3/SDL_video.h>;
 # the actual SDL3 library is linked by android/native/CMakeLists.txt).
-set(SDL3_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/sdl3-src/include")
+set(SDL3_INCLUDE "${SDL3_ROOT}/include")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -248,6 +248,11 @@ target_compile_options(shadps4_core PUBLIC
 # concern for our static lib. Host libc++ already provides them.
 if(ANDROID)
     target_compile_definitions(shadps4_core PUBLIC _LIBCPP_ENABLE_EXPERIMENTAL=1)
+    # libmain and the guest already require ARMv8.5-A. Use its LSE subset for
+    # GPU worker atomics instead of calling the per-operation dispatch helpers.
+    if(CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+        target_compile_options(shadps4_core PRIVATE -march=armv8-a+lse)
+    endif()
 endif()
 
 # --- D20 (logs/decisions.md): rootless Turnip dual-track loader ------------------
@@ -271,17 +276,6 @@ endif()
 
 # The android note: SDL3 surface + our own vk_platform replacement land in M1c.
 # Host shaders: GLSL -> embedded SPIR-V headers via the NDK's glslc (no glslang download).
-set(SHADER_GEN "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../scripts/gen_host_shaders.sh")
-set(SHADER_OUT "${CMAKE_BINARY_DIR}/include/video_core/host_shaders")
-set(CAS_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post_process_cas.frag")
-set(CAS_SHADER_HDR "${SHADER_OUT}/POST_PROCESS_CAS_FRAG.h")
-add_custom_command(
-    OUTPUT "${SHADER_OUT}/.done"
-    COMMAND bash "${SHADER_GEN}" "${SHADER_OUT}" "${SHADPS4_ROOT}/shadps4/video_core/host_shaders"
-    COMMAND ${CMAKE_COMMAND} -E touch "${SHADER_OUT}/.done"
-    DEPENDS "${SHADER_GEN}"
-    COMMENT "Generating host_shaders headers (NDK glslc)"
-    VERBATIM)
 find_program(PS4_GLSLC_BIN glslc
     HINTS "${CMAKE_ANDROID_NDK}/shader-tools/darwin-x86_64"
           "${CMAKE_ANDROID_NDK}/shader-tools/linux-x86_64"
@@ -291,6 +285,17 @@ find_program(PS4_GLSLC_BIN glslc
 if(NOT PS4_GLSLC_BIN)
     message(FATAL_ERROR "glslc not found for Android CAS host shader compilation")
 endif()
+set(SHADER_GEN "${CMAKE_CURRENT_SOURCE_DIR}/shaders/gen_host_shaders.sh")
+set(SHADER_OUT "${CMAKE_BINARY_DIR}/include/video_core/host_shaders")
+set(CAS_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/shaders/post_process_cas.frag")
+set(CAS_SHADER_HDR "${SHADER_OUT}/POST_PROCESS_CAS_FRAG.h")
+add_custom_command(
+    OUTPUT "${SHADER_OUT}/.done"
+    COMMAND bash "${SHADER_GEN}" "${PS4_GLSLC_BIN}" "${SHADER_OUT}" "${SHADPS4_ROOT}/shadps4/video_core/host_shaders"
+    COMMAND ${CMAKE_COMMAND} -E touch "${SHADER_OUT}/.done"
+    DEPENDS "${SHADER_GEN}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compile_shader.sh"
+    COMMENT "Generating host_shaders headers (NDK glslc)"
+    VERBATIM)
 add_custom_command(
     OUTPUT "${CAS_SHADER_HDR}"
     COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compile_shader.sh" "${PS4_GLSLC_BIN}" "${CAS_SHADER_SRC}" "${CAS_SHADER_HDR}" POST_PROCESS_CAS_FRAG

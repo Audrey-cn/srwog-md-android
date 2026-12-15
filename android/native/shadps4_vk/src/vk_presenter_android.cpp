@@ -1,7 +1,7 @@
 // Android work copy of upstream video_core/renderer_vulkan/vk_presenter.cpp (upstream tree
 // stays read-only - AGENTS.md §1). Source: upstream/SRWOGMDRecomp/gpu/shadps4/video_core/
 // renderer_vulkan/vk_presenter.cpp. Deltas vs upstream (M2 Stage2 display scaling,
-// 2026-12-14; everything else verbatim):
+// 2026-12-14, plus Android SDR composition and host timing):
 //   * Present() blit dispatch (upstream :806): the binary StretchWindow(...) ? Stretch : Fit
 //     becomes a 3-way Ps4RtGraphics::SelectDisplayBlit(DisplayScaleMode) switch
 //     (ps4rt_display_scale.h - not a ps4rt_graphics.h shadow, see that header's note) -
@@ -40,6 +40,7 @@
 
 #include <miniz.h>
 
+#include "android_frame_history.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -64,6 +65,7 @@
 #endif
 
 extern "C" int ps4_android_lifecycle_is_background(void);
+extern "C" void m1c_note_present_window(const char* stats);
 extern "C" int ps4_android_surface_fresh(void);
 
 namespace Vulkan {
@@ -730,14 +732,15 @@ void Presenter::PresentLoadingFrame() {
     present_scheduler.Finish();
 }
 
-void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
-    const bool capture_performance = Ps4RtPerformanceProbe::Active() && !is_reusing_frame && is_game_frame;
-    const auto performance_start = capture_performance ? std::chrono::steady_clock::now()
-                                                       : std::chrono::steady_clock::time_point{};
+void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame,
+                        void (*submitted)()) {
+    const bool measure_frame = !is_reusing_frame && is_game_frame;
+    const bool capture_performance = measure_frame && Ps4RtPerformanceProbe::Active();
     Ps4RtPerformanceProbe::PresentTiming timing{};
-    auto checkpoint = performance_start;
+    auto checkpoint = measure_frame ? std::chrono::steady_clock::now()
+                                    : std::chrono::steady_clock::time_point{};
     const auto measure = [&](std::uint64_t& value) {
-        if (!capture_performance) return;
+        if (!measure_frame) return;
         const auto now = std::chrono::steady_clock::now();
         value = std::chrono::duration_cast<std::chrono::nanoseconds>(now-checkpoint).count();
         checkpoint = now;
@@ -794,7 +797,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     ASSERT_MSG(reset_result == vk::Result::eSuccess,
                "Unexpected error resetting present done fence: {}", vk::to_string(reset_result));
 
-    // ps4rt: the game frame is blitted (letterboxed) straight into the swapchain image.
+    // Present the prepared frame into the current swapchain image.
     const vk::Image swapchain_image = swapchain.Image();
     auto& scheduler = present_scheduler;
     const auto cmdbuf = scheduler.CommandBuffer();
@@ -812,6 +815,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     VmaAllocationInfo shot_alloc_info{};
     vk::Extent2D shot_extent{};
     Ps4RtGraphics::PresentedTouchViewport presented_viewport{};
+    bool composite = false;
 
     {
         const vk::Extent2D extent = swapchain.GetExtent();
@@ -824,32 +828,6 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             .baseArrayLayer = 0,
             .layerCount = VK_REMAINING_ARRAY_LAYERS,
         };
-        const std::array pre_barriers{
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eNone,
-                .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
-                .oldLayout = vk::ImageLayout::eUndefined,
-                .newLayout = vk::ImageLayout::eTransferDstOptimal,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = swapchain_image,
-                .subresourceRange = color_range,
-            },
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
-                .dstAccessMask = vk::AccessFlagBits::eTransferRead,
-                .oldLayout = vk::ImageLayout::eGeneral,
-                .newLayout = vk::ImageLayout::eTransferSrcOptimal,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = frame->image,
-                .subresourceRange = color_range,
-            },
-        };
-        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
-                               vk::PipelineStageFlagBits::eTransfer, vk::DependencyFlagBits::eByRegion,
-                               {}, {}, pre_barriers);
-        const auto& graphics = Ps4RtSettings::Get();
         // M2 Stage2 (work copy): 3-way display scale dispatch (was the binary
         // StretchWindow ? Stretch : Fit, which letterboxed every Android frame because
         // StretchWindow was Windowed-only). !original_aspect keeps the ultrawide menu
@@ -871,28 +849,70 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         presented_viewport = {blit.dstOffsets[0].x, blit.dstOffsets[0].y,
                               blit.dstOffsets[1].x, blit.dstOffsets[1].y,
                               s32(extent.width), s32(extent.height)};
-        // M5 perf: skip full-screen 2400x1080 clearColorImage + barrier when blit overwrites
-        // 100% of the swapchain extent (BlitStretch, Android default).
         const bool covers_full_swapchain =
             blit.dstOffsets[0].x == 0 && blit.dstOffsets[0].y == 0 &&
             blit.dstOffsets[1].x == s32(extent.width) &&
             blit.dstOffsets[1].y == s32(extent.height);
-        if (!covers_full_swapchain) {
-            const vk::ClearColorValue black{std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}};
-            cmdbuf.clearColorImage(swapchain_image, vk::ImageLayout::eTransferDstOptimal, black, color_range);
-            const vk::MemoryBarrier clear_done{
-                .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
-                .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
-            };
-            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer,
-                                   vk::DependencyFlagBits::eByRegion, clear_done, {}, {});
+        // Letterbox SDR output in a single render pass. The existing viewport
+        // remains authoritative for both sampling and touch hit testing.
+        composite = !covers_full_swapchain && !frame->is_hdr && !swapchain.GetHDR() &&
+                    frame->format == swapchain.GetSurfaceFormat().format;
+        const auto src_layout = composite ? vk::ImageLayout::eShaderReadOnlyOptimal
+                                          : vk::ImageLayout::eTransferSrcOptimal;
+        const auto dst_layout = composite ? vk::ImageLayout::eColorAttachmentOptimal
+                                          : vk::ImageLayout::eTransferDstOptimal;
+        const auto src_access = composite ? vk::AccessFlagBits::eShaderRead
+                                          : vk::AccessFlagBits::eTransferRead;
+        const auto dst_access = composite ? vk::AccessFlagBits::eColorAttachmentWrite
+                                          : vk::AccessFlagBits::eTransferWrite;
+        const vk::PipelineStageFlags stages = composite
+            ? vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eColorAttachmentOutput
+            : vk::PipelineStageFlagBits::eTransfer;
+        const std::array pre_barriers{
+            vk::ImageMemoryBarrier{
+                .srcAccessMask = vk::AccessFlagBits::eNone,
+                .dstAccessMask = dst_access,
+                .oldLayout = vk::ImageLayout::eUndefined,
+                .newLayout = dst_layout,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = swapchain_image,
+                .subresourceRange = color_range,
+            },
+            vk::ImageMemoryBarrier{
+                .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                .dstAccessMask = src_access,
+                .oldLayout = vk::ImageLayout::eGeneral,
+                .newLayout = src_layout,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = frame->image,
+                .subresourceRange = color_range,
+            },
+        };
+        // Scaling can read texels outside the destination tile.
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, stages,
+                               {}, {}, {}, pre_barriers);
+        if (composite) {
+            const auto& lo = blit.dstOffsets[0];
+            const auto& hi = blit.dstOffsets[1];
+            const vk::Rect2D viewport{{lo.x, lo.y}, {u32(hi.x - lo.x), u32(hi.y - lo.y)}};
+            pp_pass.Composite(cmdbuf, frame->image_view, swapchain.ImageView(), extent, viewport);
+        } else {
+            if (!covers_full_swapchain) {
+                const vk::ClearColorValue black{std::array<float, 4>{0, 0, 0, 1}};
+                cmdbuf.clearColorImage(swapchain_image, dst_layout, black, color_range);
+                const vk::MemoryBarrier clear_done{
+                    .srcAccessMask = dst_access,
+                    .dstAccessMask = dst_access,
+                };
+                cmdbuf.pipelineBarrier(stages, stages, vk::DependencyFlagBits::eByRegion,
+                                       clear_done, {}, {});
+            }
+            cmdbuf.blitImage(frame->image, src_layout, swapchain_image, dst_layout,
+                             blit, vk::Filter::eLinear);
         }
-        cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal, swapchain_image,
-                         vk::ImageLayout::eTransferDstOptimal,
-                         blit,
-                         vk::Filter::eLinear);
-        
-        
+
         // ps4rt: the settings menu / FPS counter over the frame, at display resolution.
         const bool overlay = Ps4RtOverlay::Visible() || frame->title_screen;
         const vk::ImageLayout after_blit_layout =
@@ -905,9 +925,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                         : vk::AccessFlagBits::eNone;
         const std::array post_barriers{
             vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+                .srcAccessMask = dst_access,
                 .dstAccessMask = after_blit_access,
-                .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+                .oldLayout = dst_layout,
                 .newLayout = after_blit_layout,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -915,9 +935,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                 .subresourceRange = color_range,
             },
             vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eTransferRead,
+                .srcAccessMask = src_access,
                 .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
-                .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
+                .oldLayout = src_layout,
                 .newLayout = vk::ImageLayout::eGeneral,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -925,9 +945,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                 .subresourceRange = color_range,
             },
         };
-        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-                               vk::PipelineStageFlagBits::eAllCommands,
-                               vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
+        cmdbuf.pipelineBarrier(stages, vk::PipelineStageFlagBits::eAllCommands,
+                               {}, {}, {}, post_barriers);
         if (overlay) {
             Ps4RtOverlay::Render(cmdbuf, swapchain.ImageView(), extent, frame->title_screen,
                                  frame->reconstruction_state);
@@ -991,8 +1010,15 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // Flush vulkan commands.
 
     SubmitInfo info{};
-    info.AddWait(swapchain.GetImageAcquiredSemaphore());
-    info.AddWait(frame->ready_semaphore, frame->ready_tick);
+    // Scheduler waits at ALL_COMMANDS then COLOR_ATTACHMENT_OUTPUT. In the
+    // draw path the frame is sampled before the swapchain color output.
+    if (composite) {
+        info.AddWait(frame->ready_semaphore, frame->ready_tick);
+        info.AddWait(swapchain.GetImageAcquiredSemaphore());
+    } else {
+        info.AddWait(swapchain.GetImageAcquiredSemaphore());
+        info.AddWait(frame->ready_semaphore, frame->ready_tick);
+    }
     info.AddSignal(swapchain.GetPresentReadySemaphore());
     info.AddSignal(frame->present_done);
     measure(timing.compose_ns);
@@ -1016,9 +1042,25 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         }
     }
 
-    // Present to swapchain.
+    // The draw and composition are both submitted. Let the guest build its
+    // next frame while this worker waits. Never hold the shared graphics queue
+    // mutex across the GPU fence: Liverpool may submit more work meanwhile.
+    uint64_t gpu_wait_ns = 0, queue_lock_ns = 0;
+    // A full performance capture reads the live rasterizer until RecordFrame.
+    // Keep the guest blocked in that diagnostic mode.
+    const bool overlap = submitted && !capture_performance;
+    if (overlap) {
+        submitted();
+        const auto result = instance.GetDevice().waitForFences(
+            frame->present_done, true, std::numeric_limits<u64>::max());
+        ASSERT_MSG(result == vk::Result::eSuccess, "Present fence: {}", vk::to_string(result));
+        measure(gpu_wait_ns);
+    }
+
+    // The graphics and present queue handles alias on Android.
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
+        measure(queue_lock_ns);
         if (swapchain.Present()) {
             if (is_game_frame && !frame->title_screen &&
                 !ps4_android_lifecycle_is_background() && ps4_android_surface_fresh()) {
@@ -1035,12 +1077,37 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     }
 
     measure(timing.present_ns);
+    timing.present_ns += gpu_wait_ns + queue_lock_ns;
     free_frame();
     if (!is_reusing_frame && is_game_frame) {
         DebugState.IncFlipFrameNum();
     }
-    if (capture_performance) {
+    // CPU elapsed time, including driver waits. Keep these separate from GPU
+    // execution time and from the guest flip limiter outside Present().
+    if (measure_frame) {
         measure(timing.retire_ns);
+        static thread_local AndroidFrames::Window window_stats;
+        const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            checkpoint.time_since_epoch()).count();
+        if (window_stats.Add(ns, timing.acquire_ns, timing.compose_ns, timing.submit_ns,
+                             timing.present_ns, composite, gpu_wait_ns, queue_lock_ns)) {
+            const double ms = 1e-6 / window_stats.frames;
+            char stats[256];
+            std::snprintf(stats, sizeof stats,
+                          "frames=%u fps=%.1f interval_p95_ms=%.2f avg_ms acquire=%.2f "
+                          "compose=%.2f submit=%.2f present=%.2f composite=%u "
+                          "gpu_wait=%.2f queue_lock=%.2f display=%.2f async=%d",
+                          window_stats.frames, 1e9 * window_stats.frames / window_stats.elapsed,
+                          window_stats.P95() * 1e-6, window_stats.acquire * ms, window_stats.compose * ms,
+                          window_stats.submit * ms, window_stats.present * ms, window_stats.draws,
+                          window_stats.gpu_wait * ms, window_stats.queue_lock * ms,
+                          (window_stats.present - window_stats.gpu_wait - window_stats.queue_lock) * ms,
+                          overlap);
+            window_stats.Next();
+            m1c_note_present_window(stats);
+        }
+    }
+    if (capture_performance) {
         timing.total_ns = timing.acquire_ns + timing.compose_ns + timing.submit_ns +
                           timing.present_ns + timing.retire_ns;
         Ps4RtPerformanceProbe::RecordFrame(timing);

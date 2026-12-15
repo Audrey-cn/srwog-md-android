@@ -8,8 +8,8 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.ColorMatrix;
-import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Typeface;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -20,6 +20,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
@@ -35,12 +38,12 @@ import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
 import java.util.Collections;
-import android.util.SparseIntArray;
 
 import org.libsdl.app.SDLActivity;
 
@@ -49,8 +52,7 @@ import org.libsdl.app.SDLActivity;
  * shadPS4 Liverpool/Presenter + ps4_main runtime over the ps4_gnm_metal seam.
  *
  * M5 Native Banpresto Mecha UX:
- *   * 10 pre-baked 0.57x aged Banpresto transparent PNG sprites (drawable-nodpi, bilinear
- *     filtered) matching SRW OG Moon Dwellers' dark violet-indigo steel HUD patina.
+ *   * Density-aware command geometry and live labels over the decorative radar arc.
  *   * 240ms Mecha Iris Shutter unfold animation (core/arc rotate-lock + 5 staggered wings
  *     along radial rails with overshoot & metallic glint sweep); fast 160ms collapse.
  *   * Hub shifted down (~57.5% height) so Wing 0 (2x speed) clears the top-right game radar.
@@ -67,6 +69,11 @@ public class MainActivity extends SDLActivity {
 
     // M2a: pad bridge (android_entry.c -> ps4_pad_map.h bits).
     private static native void nativePulseButton(int mask);
+    private SavePicker savePicker;
+    private AndroidGamepad controller;
+    private static native void nativeSetGamepad(int buttons, float lx, float ly, float rx, float ry,
+                                                float l2, float r2);
+    private static native void nativeSetLeftStick(int x, int y);
     private static native void nativeSetButton(int mask, boolean down);
     // M3: live display scale -> Ps4RtGraphics::DisplayScaleMode (ps4rt_display_scale.h).
     private static native void nativeSetDisplayScale(int scale);
@@ -102,65 +109,51 @@ public class MainActivity extends SDLActivity {
     private static final int SCALE_STRETCH  = 0;
     private static final int SCALE_SMART    = 1;
     private static final int SCALE_FIT_16X9 = 2;
+    private static final String SCALE_ENV = "PS4RT_DISPLAY_SCALE";
+    private static final String[] SCALE_KEYS = {"stretch", "smart", "fit16x9"};
 
     // Banpresto aged steel & violet-indigo HUD palette.
     private static final int STEEL_ICE   = 0xff9ec8ff;
     private static final int STEEL_TEXT  = 0xffe6eefc;
-    private static final int STEEL_MUTED = 0xc8c2d4f0;
+    private static final int STEEL_MUTED = 0xffe0ebff;
     private static final int AMBER_GOLD  = 0xfff5c96e;
 
     // 3-Tier Touch Guide persistence.
     private static final String PREFS_GUIDE       = "moon_touch_guide_v1";
     private static final String KEY_BEACON_SEEN   = "beacon_seen";
     private static final String KEY_LEARNED_MASK  = "learned_mask";
-    private static final String KEY_SPEED_MODE    = "speed_mode";
     private static final String KEY_AUTO_SKIP     = "auto_skip_battle";
     private static final String KEY_DISPLAY_SCALE = "display_scale_mode";
 
     private static final int GESTURE_TAP     = 1 << 0; // 單指點選確認
-    private static final int GESTURE_DRAG    = 1 << 1; // 拖劃移標・雙指縮放
+    private static final int GESTURE_DRAG    = 1 << 1; // 按住拖曳搖桿
     private static final int GESTURE_BACK    = 1 << 2; // 左緣滑動返回
     private static final int GESTURE_RADIAL  = 1 << 3; // 右緣指令盤
     private static final int GESTURE_ALL     = 0x0F;
 
     private static final String[] GUIDE_ITEMS = {
             "單指點選確認",
-            "拖劃移標・雙指縮放",
+            "按住拖曳搖桿",
             "左緣滑動返回",
             "右緣指令盤"
     };
 
     private FrameLayout overlayRoot;
     private FrameLayout handleZone;
+    private LinearLayout workshopBar;
+    private TacticalInput tacticalInput;
     private ImageView edgeAnchorView;
     private BeaconPulseView beaconPulseView;
     private TextView beaconBanner;
     private RadialCommandView radialView;
-    private ImageView speedBadgeView;
-    private ImageView autoSkipBadgeView;
+    private TextView speedBadgeView;
+    private TextView autoSkipBadgeView;
     private FeatheredCoachView coachBar;
     private FeedbackOverlayView feedbackView;
 
-    // Pre-decoded nodpi aged Banpresto bitmaps.
+    // Decorative images contain no text.
     private Bitmap bmpEdgeAnchor;
-    private Bitmap bmpBadge2x;
-    private Bitmap bmpBadgeSmart;
-    private Bitmap bmpBadgeSmart1x;
-    private Bitmap bmpBadgeAutoSkip;
-    private Bitmap bmpIrisCore;
     private Bitmap bmpRadarArc;
-    private Bitmap bmpWingSpeedOff;
-    private Bitmap bmpWingSpeedSmart;
-    private Bitmap bmpWingSpeedOn;
-    private Bitmap bmpWingSkip;
-    private Bitmap bmpWingCmd;
-    private Bitmap bmpWingStatus;
-    private Bitmap bmpWingCycle;
-    private Bitmap bmpWingAutoSkipOff;
-    private Bitmap bmpWingAutoSkipOn;
-    private Bitmap bmpWingScaleStretch;
-    private Bitmap bmpWingScaleSmart;
-    private Bitmap bmpWingScale16x9;
 
     private SharedPreferences guidePrefs;
     private boolean beaconSeen = false;
@@ -168,7 +161,8 @@ public class MainActivity extends SDLActivity {
     private int learnedMask = 0;
     private int recentLearnedBit = 0;
     private int speedMode = SPEED_MODE_1X;
-    private int appliedSpeedMult = 1;
+    // Force the first native sync even when an Activity reuses a running runtime.
+    private int appliedSpeedMult = 0;
     private boolean autoSkipBattle = false;
     private int displayScaleMode = SCALE_STRETCH;
     private boolean gamepadAttached = false;
@@ -178,13 +172,12 @@ public class MainActivity extends SDLActivity {
     // Gesture tracking for Tier 2 graduation & Tier 3 tactile feedback.
     private boolean trackGameplayTouch = false;
     private float touchDownX, touchDownY;
-    private float lastHapticX, lastHapticY;
     private long touchDownMs = 0;
     private boolean touchMoved = false;
     private boolean touchMulti = false;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private long lastBackPressedAt = 0;
+    private long lastBackPressedAt = -1;
     private Object backInvokedCallback; // OnBackInvokedCallback on API 33+
 
     private final Runnable beaconTimeoutTask = this::dismissBeacon;
@@ -199,6 +192,7 @@ public class MainActivity extends SDLActivity {
     private final Runnable scenePollTask = new Runnable() {
         @Override
         public void run() {
+            savePicker.sync();
             int nextState = SCENE_GAMEPLAY_MAP;
             try {
                 nextState = nativeGetSceneState();
@@ -223,7 +217,7 @@ public class MainActivity extends SDLActivity {
                 liveScene = nativeGetSceneState();
             } catch (Throwable ignored) {
             }
-            if (autoSkipBattle && liveScene == SCENE_BATTLE_3D) {
+            if (!savePicker.active() && autoSkipBattle && liveScene == SCENE_BATTLE_3D) {
                 try {
                     android.util.Log.i("PS4RecompAndroid", "AUTO_SKIP_BATTLE pulse PAD_CROSS in SCENE_BATTLE_3D");
                     nativePulseButton(PAD_CROSS);
@@ -252,22 +246,41 @@ public class MainActivity extends SDLActivity {
     };
 
     @Override
-    protected void onCreate(Bundle savedInstanceState) {
+    public void onCreate(Bundle savedInstanceState) {
+        guidePrefs = getSharedPreferences(PREFS_GUIDE, MODE_PRIVATE);
+        String initialScale = System.getenv(SCALE_ENV);
+        int fallback = SCALE_KEYS[SCALE_FIT_16X9].equals(initialScale) ? SCALE_FIT_16X9
+                : SCALE_KEYS[SCALE_SMART].equals(initialScale) ? SCALE_SMART : SCALE_STRETCH;
+        displayScaleMode = Math.max(SCALE_STRETCH, Math.min(SCALE_FIT_16X9,
+                guidePrefs.getInt(KEY_DISPLAY_SCALE, fallback)));
+        publishWindowScale();
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyFullscreenImmersive();
         attachSurfaceGate();
+        if (mSurface != null) tacticalInput = new TacticalInput(mSurface, mainHandler, MainActivity::nativeSetButton,
+                MainActivity::nativeSetLeftStick);
 
-        guidePrefs = getSharedPreferences(PREFS_GUIDE, MODE_PRIVATE);
+        controller = new AndroidGamepad(getSystemService(android.hardware.input.InputManager.class),
+                mainHandler, MainActivity::nativeSetGamepad,
+                () -> setOverlayHidden(true), () -> setOverlayHidden(false));
         beaconSeen = guidePrefs.getBoolean(KEY_BEACON_SEEN, false);
         learnedMask = guidePrefs.getInt(KEY_LEARNED_MASK, 0) & GESTURE_ALL;
-        speedMode = Math.max(SPEED_MODE_1X, Math.min(SPEED_MODE_2X, guidePrefs.getInt(KEY_SPEED_MODE, SPEED_MODE_1X)));
+        // Speed belongs to this session. Never restore a previous fast-forward mode.
         autoSkipBattle = guidePrefs.getBoolean(KEY_AUTO_SKIP, false);
-        displayScaleMode = Math.max(SCALE_STRETCH, Math.min(SCALE_FIT_16X9,
-                guidePrefs.getInt(KEY_DISPLAY_SCALE, SCALE_STRETCH)));
 
         loadAgedMechaSprites();
         buildNativeOverlay();
+        // Keep the picker above both SDL and the gamepad-hidden touch overlay.
+        savePicker = new SavePicker(this, () -> {
+            cancelTacticalInput();
+            controller.clear();
+            closeAllPanelsImmediate();
+            lastBackPressedAt = -1;
+            nativeSetDirectTouchSuppressed(true);
+        }, () -> nativeSetDirectTouchSuppressed(gamepadAttached));
+        addContentView(savePicker, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         applyEffectiveSpeedAndBadges(false);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             OnBackInvokedCallback cb = this::handleSystemBack;
@@ -286,7 +299,33 @@ public class MainActivity extends SDLActivity {
     }
 
     @Override
-    protected void onDestroy() {
+    public void onPause() {
+        if (controller != null) controller.clear();
+        cancelTacticalInput();
+        // A pending back press and auto-skip input belong to this foreground session.
+        lastBackPressedAt = -1;
+        mainHandler.removeCallbacks(scenePollTask);
+        mainHandler.removeCallbacks(autoSkipBattleTask);
+        super.onPause();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (overlayRoot == null) return;
+        mainHandler.removeCallbacks(scenePollTask);
+        mainHandler.post(scenePollTask);
+        // If the scene hasn't changed, the poll won't re-arm auto-skip.
+        mainHandler.removeCallbacks(autoSkipBattleTask);
+        if (autoSkipBattle && currentSceneState == SCENE_BATTLE_3D) {
+            mainHandler.postDelayed(autoSkipBattleTask, 450);
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        if (controller != null) controller.close();
+        cancelTacticalInput();
         mainHandler.removeCallbacksAndMessages(null);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
@@ -302,6 +341,8 @@ public class MainActivity extends SDLActivity {
         if (hasFocus) {
             applyFullscreenImmersive();
         } else {
+            if (controller != null) controller.clear();
+            cancelTacticalInput();
             trackGameplayTouch = false;
             if (radialView != null) radialView.cancelWheelGesture();
         }
@@ -358,29 +399,29 @@ public class MainActivity extends SDLActivity {
 
     private void loadAgedMechaSprites() {
         bmpEdgeAnchor       = decodeNodpi(R.drawable.mecha_edge_anchor);
-        bmpBadge2x          = decodeNodpi(R.drawable.mecha_badge_2x);
-        bmpBadgeSmart       = decodeNodpi(R.drawable.mecha_badge_smart);
-        bmpBadgeSmart1x     = decodeNodpi(R.drawable.mecha_badge_smart_1x);
-        bmpBadgeAutoSkip    = decodeNodpi(R.drawable.mecha_badge_autoskip);
-        bmpIrisCore         = decodeNodpi(R.drawable.mecha_iris_core);
         bmpRadarArc         = decodeNodpi(R.drawable.mecha_radar_arc);
-        bmpWingSpeedOff     = decodeNodpi(R.drawable.mecha_wing_speed_off);
-        bmpWingSpeedSmart   = decodeNodpi(R.drawable.mecha_wing_speed_smart);
-        bmpWingSpeedOn      = decodeNodpi(R.drawable.mecha_wing_speed_on);
-        bmpWingSkip         = decodeNodpi(R.drawable.mecha_wing_skip);
-        bmpWingCmd          = decodeNodpi(R.drawable.mecha_wing_cmd);
-        bmpWingStatus       = decodeNodpi(R.drawable.mecha_wing_status);
-        bmpWingCycle        = decodeNodpi(R.drawable.mecha_wing_cycle);
-        bmpWingAutoSkipOff  = decodeNodpi(R.drawable.mecha_wing_autoskip_off);
-        bmpWingAutoSkipOn   = decodeNodpi(R.drawable.mecha_wing_autoskip_on);
-        bmpWingScaleStretch = decodeNodpi(R.drawable.mecha_wing_scale_stretch);
-        bmpWingScaleSmart   = decodeNodpi(R.drawable.mecha_wing_scale_smart);
-        bmpWingScale16x9    = decodeNodpi(R.drawable.mecha_wing_scale_16x9);
     }
 
     // =========================================================================
     // Native Aged Banpresto Mecha Overlay + 3-Tier Touch Guide
     // =========================================================================
+
+    private TextView newStatusBadge() {
+        TextView badge = new TextView(this);
+        badge.setGravity(Gravity.CENTER);
+        badge.setTextSize(15);
+        badge.setTextColor(AMBER_GOLD);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setSingleLine();
+        badge.setAutoSizeTextTypeUniformWithConfiguration(11, 15, 1,
+                android.util.TypedValue.COMPLEX_UNIT_SP);
+        ChamferDrawable plate = new ChamferDrawable(dp(8), false);
+        plate.setPalette(0xf01b3658, 0xfa08172d, 0xff8bcfff);
+        badge.setBackground(new InsetDrawable(plate, dp(1), dp(8), dp(1), dp(8)));
+        badge.setPadding(dp(10), dp(7), dp(10), dp(7));
+        badge.setVisibility(View.GONE);
+        return badge;
+    }
 
     private void buildNativeOverlay() {
         overlayRoot = new FrameLayout(this);
@@ -402,8 +443,7 @@ public class MainActivity extends SDLActivity {
         overlayRoot.addView(beaconPulseView, pulseLp);
 
         // Layer 2: 0px FLUSH-DOCKED Banpresto aged steel side-hatch (mecha_edge_anchor.png).
-        // Uses Android View.setSystemGestureExclusionRects on this exact 76dp vertical strip so
-        // it sits flush against the physical display bezel without Android edge-back stealing it.
+        // Exclude exactly the current touch bounds from system Back, including after a scene change.
         handleZone = new FrameLayout(this);
         handleZone.setClickable(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -443,7 +483,8 @@ public class MainActivity extends SDLActivity {
                         }
                         return true;
                     case MotionEvent.ACTION_MOVE:
-                        if (!dragging && (downX - ev.getRawX()) > dp(18)) {
+                        int pull = currentSceneState == SCENE_HIDDEN ? 18 : 12;
+                        if (!dragging && (downX - ev.getRawX()) > dp(pull)) {
                             // Even in SCENE_HIDDEN (movies/title), an intentional inward edge pull
                             // still opens the radial command wheel (e.g. Skip / Exit).
                             dragging = true;
@@ -469,16 +510,12 @@ public class MainActivity extends SDLActivity {
                 }
             }
         });
-        FrameLayout.LayoutParams handleLp = new FrameLayout.LayoutParams(dp(52), dp(76),
-                Gravity.END | Gravity.CENTER_VERTICAL);
-        handleLp.rightMargin = 0; // 0px flush-docked to right screen bezel
-        handleLp.topMargin = dp(24);
-        overlayRoot.addView(handleZone, handleLp);
+        overlayRoot.addView(handleZone, handleLayout(currentSceneState));
 
         // Layer 3: Tier 1 first-launch Banpresto callout banner (deferred until SCENE_GAMEPLAY_MAP).
         beaconBanner = new TextView(this);
         beaconBanner.setText("◄ 點此展開戰術指令盤（含 2× 加速）");
-        beaconBanner.setTextSize(11.5f);
+        beaconBanner.setTextSize(14f);
         beaconBanner.setLetterSpacing(0.05f);
         beaconBanner.setTextColor(STEEL_TEXT);
         beaconBanner.setShadowLayer(dpf(2f), 0f, dpf(1f), 0xcc040814);
@@ -496,44 +533,31 @@ public class MainActivity extends SDLActivity {
         bannerLp.topMargin = dp(24);
         overlayRoot.addView(beaconBanner, bannerLp);
 
-        // Layer 4: Top-center aged Banpresto speed & auto-skip status pills.
-        speedBadgeView = new ImageView(this);
-        speedBadgeView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        if (bmpBadge2x != null) {
-            speedBadgeView.setImageBitmap(bmpBadge2x);
-        }
-        speedBadgeView.setAlpha(0.92f);
-        speedBadgeView.setVisibility(View.GONE);
-        speedBadgeView.setClickable(true);
-        speedBadgeView.setFocusable(false);
+        // Live status labels retain the whole touch target around the visible plate.
+        speedBadgeView = newStatusBadge();
         speedBadgeView.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             setSpeedMode(SPEED_MODE_1X);
         });
-        FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(dp(94), dp(46),
+        FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(dp(112), dp(48),
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         badgeLp.topMargin = dp(2);
         overlayRoot.addView(speedBadgeView, badgeLp);
 
-        autoSkipBadgeView = new ImageView(this);
-        autoSkipBadgeView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        if (bmpBadgeAutoSkip != null) {
-            autoSkipBadgeView.setImageBitmap(bmpBadgeAutoSkip);
-        }
-        autoSkipBadgeView.setAlpha(0.92f);
-        autoSkipBadgeView.setVisibility(View.GONE);
-        autoSkipBadgeView.setClickable(true);
-        autoSkipBadgeView.setFocusable(false);
+        autoSkipBadgeView = newStatusBadge();
+        autoSkipBadgeView.setText("自動跳過");
         autoSkipBadgeView.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             setAutoSkipBattle(false);
         });
-        FrameLayout.LayoutParams skipBadgeLp = new FrameLayout.LayoutParams(dp(94), dp(46),
+        FrameLayout.LayoutParams skipBadgeLp = new FrameLayout.LayoutParams(dp(112), dp(48),
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         skipBadgeLp.topMargin = dp(2);
         overlayRoot.addView(autoSkipBadgeView, skipBadgeLp);
 
-        // Layer 5: Aged Banpresto 5-Wing Mecha Iris Radial Command Menu.
+        buildWorkshopBar();
+
+        // The wheel stays above all other touch targets.
         radialView = new RadialCommandView(this);
         radialView.setVisibility(View.GONE);
         overlayRoot.addView(radialView, new FrameLayout.LayoutParams(
@@ -552,12 +576,62 @@ public class MainActivity extends SDLActivity {
 
         addContentView(overlayRoot, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
 
-        // Begin polling native 3-state scene classifier (5 Hz lock-free atomic read).
-        mainHandler.postDelayed(scenePollTask, 250);
+    private void cancelTacticalInput() {
+        if (tacticalInput != null) tacticalInput.cancel();
+    }
+
+    private void buildWorkshopBar() {
+        workshopBar = new LinearLayout(this);
+        workshopBar.setVisibility(View.GONE);
+        workshopBar.setGravity(Gravity.CENTER);
+        addWorkshopAction("上一機", PAD_L1);
+        addWorkshopAction("−", 0x80);
+        addWorkshopAction("＋", 0x20);
+        addWorkshopAction("下一機", PAD_R1);
+        addWorkshopAction("返回", PAD_CROSS);
+        addWorkshopAction("確定", PAD_CIRCLE);
+        addWorkshopAction("收起", 0);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                Math.min(dp(462), getResources().getDisplayMetrics().widthPixels - dp(24)), dp(48),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        lp.bottomMargin = dp(4);
+        overlayRoot.addView(workshopBar, lp);
+    }
+
+    private void addWorkshopAction(String label, int key) {
+        TextView action = newStatusBadge();
+        action.setText(label);
+        action.setVisibility(View.VISIBLE);
+        action.setPadding(dp(5), 0, dp(5), 0);
+        action.setTextColor(key == PAD_CIRCLE ? CommandPainter.GOLD : CommandPainter.CYAN);
+        action.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (key == 0) {
+                workshopBar.setVisibility(View.GONE);
+                updateCoachBar(false);
+            } else {
+                nativePulseButton(key);
+            }
+        });
+        workshopBar.addView(action, new LinearLayout.LayoutParams(0, dp(48), 1f));
+    }
+
+    private FrameLayout.LayoutParams handleLayout(int scene) {
+        // Enlarge the invisible target, keeping the artwork and its center fixed.
+        boolean gameplay = scene != SCENE_HIDDEN;
+        FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(
+                dp(gameplay ? 72 : 52), dp(gameplay ? 128 : 76),
+                Gravity.END | Gravity.CENTER_VERTICAL);
+        layout.topMargin = dp(24);
+        return layout;
     }
 
     private void onSceneStateChanged(int nextState) {
+        if ((nextState == SCENE_HIDDEN) != (currentSceneState == SCENE_HIDDEN)) {
+            handleZone.setLayoutParams(handleLayout(nextState));
+        }
         currentSceneState = nextState;
         mainHandler.removeCallbacks(anchorIdleRecessTask);
         if (nextState == SCENE_GAMEPLAY_MAP) {
@@ -711,7 +785,7 @@ public class MainActivity extends SDLActivity {
 
     private void updateCoachBar(boolean radialOpen) {
         if (coachBar == null) return;
-        if (gamepadAttached) {
+        if (gamepadAttached || (workshopBar != null && workshopBar.getVisibility() == View.VISIBLE)) {
             coachBar.setVisibility(View.GONE);
             return;
         }
@@ -720,7 +794,7 @@ public class MainActivity extends SDLActivity {
             coachBar.setSummaryMode(true, learnedMask, recentLearnedBit);
             coachBar.animate().cancel();
             coachBar.setVisibility(View.VISIBLE);
-            coachBar.setAlpha(0.76f);
+            coachBar.setAlpha(0.97f);
             return;
         }
         // Only show Tier 2 bottom guide bar during actual map gameplay (never on logos/title/3D battles).
@@ -750,7 +824,7 @@ public class MainActivity extends SDLActivity {
         coachBar.setSummaryMode(false, learnedMask, recentLearnedBit);
         coachBar.animate().cancel();
         coachBar.setVisibility(View.VISIBLE);
-        coachBar.setAlpha(0.88f);
+        coachBar.setAlpha(0.97f);
     }
 
     private void cycleSpeedMode() {
@@ -759,9 +833,6 @@ public class MainActivity extends SDLActivity {
 
     private void setSpeedMode(int mode) {
         speedMode = Math.max(SPEED_MODE_1X, Math.min(SPEED_MODE_2X, mode));
-        if (guidePrefs != null) {
-            guidePrefs.edit().putInt(KEY_SPEED_MODE, speedMode).apply();
-        }
         applyEffectiveSpeedAndBadges(true);
         if (radialView != null) {
             radialView.invalidate();
@@ -783,8 +854,19 @@ public class MainActivity extends SDLActivity {
         }
     }
 
+    // The native window reads this after the initial JNI call and otherwise resets
+    // the presenter to Stretch. Keep it in sync for subsequent window creation too.
+    private void publishWindowScale() {
+        try {
+            Os.setenv(SCALE_ENV, SCALE_KEYS[displayScaleMode], true);
+        } catch (ErrnoException e) {
+            android.util.Log.w("PS4RecompAndroid", "Cannot set initial window scale", e);
+        }
+    }
+
     private void cycleDisplayScale() {
-        displayScaleMode = (displayScaleMode + 1) % 3;
+        displayScaleMode = (displayScaleMode + 1) % SCALE_KEYS.length;
+        publishWindowScale();
         if (guidePrefs != null) {
             guidePrefs.edit().putInt(KEY_DISPLAY_SCALE, displayScaleMode).apply();
         }
@@ -810,21 +892,18 @@ public class MainActivity extends SDLActivity {
                 appliedSpeedMult = 1;
             }
         }
-        final boolean showSpeed = (speedMode == SPEED_MODE_2X)
-                || (speedMode == SPEED_MODE_SMART && currentSceneState != SCENE_HIDDEN);
+        final boolean showSpeed = speedMode != SPEED_MODE_1X;
         final boolean showAutoSkip = autoSkipBattle && (currentSceneState != SCENE_HIDDEN);
         if (speedBadgeView != null) {
             if (showSpeed) {
-                Bitmap badgeBmp = (speedMode == SPEED_MODE_2X)
-                        ? bmpBadge2x
-                        : (currentSceneState == SCENE_BATTLE_3D ? bmpBadgeSmart : bmpBadgeSmart1x);
-                if (badgeBmp != null) {
-                    speedBadgeView.setImageBitmap(badgeBmp);
-                }
+                boolean smart = speedMode == SPEED_MODE_SMART;
+                speedBadgeView.setText(smart
+                        ? (currentSceneState == SCENE_BATTLE_3D ? "智能 2×" : "智能 1×")
+                        : "2× 加速");
+                speedBadgeView.setTextColor(smart ? CommandPainter.CYAN : AMBER_GOLD);
                 float alpha = (currentSceneState == SCENE_HIDDEN)
-                        ? 0.45f
-                        : (speedMode == SPEED_MODE_SMART && currentSceneState != SCENE_BATTLE_3D ? 0.72f : 0.92f);
-                float tx = showAutoSkip ? -dpf(50f) : 0f;
+                        ? 0.82f : 1f;
+                float tx = showAutoSkip ? -dpf(58f) : 0f;
                 speedBadgeView.setVisibility(View.VISIBLE);
                 if (animate) {
                     speedBadgeView.animate().alpha(alpha).translationX(tx).setDuration(200).start();
@@ -839,7 +918,7 @@ public class MainActivity extends SDLActivity {
         }
         if (autoSkipBadgeView != null) {
             if (showAutoSkip) {
-                float tx = showSpeed ? dpf(50f) : 0f;
+                float tx = showSpeed ? dpf(58f) : 0f;
                 autoSkipBadgeView.setVisibility(View.VISIBLE);
                 if (animate) {
                     autoSkipBadgeView.animate().alpha(0.92f).translationX(tx).setDuration(200).start();
@@ -863,6 +942,8 @@ public class MainActivity extends SDLActivity {
     }
 
     private void openRadial() {
+        cancelTacticalInput();
+        lastBackPressedAt = -1;
         mainHandler.removeCallbacks(anchorIdleRecessTask);
         dismissBeacon();
         markGestureLearned(GESTURE_RADIAL);
@@ -966,18 +1047,18 @@ public class MainActivity extends SDLActivity {
             setClickable(false);
             setFocusable(false);
             textPaint.setColor(STEEL_MUTED);
-            textPaint.setTextSize(sp(10.5f));
+            textPaint.setTextSize(sp(13f));
             textPaint.setLetterSpacing(0.05f);
             textPaint.setShadowLayer(dpf(1.5f), 0f, dpf(1f), 0xcc030510);
 
             checkPaint.setColor(AMBER_GOLD);
-            checkPaint.setTextSize(sp(10.5f));
+            checkPaint.setTextSize(sp(13f));
             checkPaint.setLetterSpacing(0.05f);
             checkPaint.setFakeBoldText(true);
             checkPaint.setShadowLayer(dpf(2f), 0f, dpf(1f), 0xcc030510);
 
             sepPaint.setColor(0x668eb4e8);
-            sepPaint.setTextSize(sp(10.5f));
+            sepPaint.setTextSize(sp(13f));
         }
 
         void setSummaryMode(boolean summary, int learned, int recent) {
@@ -1045,6 +1126,9 @@ public class MainActivity extends SDLActivity {
                 totalW += widths[i];
                 if (i > 0) totalW += sepW;
             }
+            float fit = Math.min(1f, (w - dp(16)) / Math.max(1f, totalW));
+            canvas.save();
+            canvas.scale(fit, fit, w * .5f, h * .5f);
             float x = (w - totalW) * 0.5f;
             float y = h * 0.5f - (textPaint.descent() + textPaint.ascent()) * 0.5f;
             for (int i = 0; i < count; i++) {
@@ -1056,6 +1140,7 @@ public class MainActivity extends SDLActivity {
                 canvas.drawText(segText[i], x, y, p);
                 x += widths[i];
             }
+            canvas.restore();
         }
     }
 
@@ -1091,7 +1176,7 @@ public class MainActivity extends SDLActivity {
             tabBgPaint.setStyle(Paint.Style.FILL);
             tabBorderPaint.setStyle(Paint.Style.STROKE);
             tabBorderPaint.setStrokeWidth(dpf(1.1f));
-            tabTextPaint.setTextSize(sp(11.5f));
+            tabTextPaint.setTextSize(sp(14f));
             tabTextPaint.setLetterSpacing(0.06f);
             tabTextPaint.setTextAlign(Paint.Align.LEFT);
         }
@@ -1185,21 +1270,17 @@ public class MainActivity extends SDLActivity {
     private final class RadialCommandView extends View {
         // 0: 2x/Smart Speed | 1: Skip Scene | 2: Global Command | 3: Unit Status | 4: Cycle Unit (L1/R1)
         // 5: Auto-Skip Battle (ON/OFF) | 6: Display Scale (Stretch -> Smart -> 16:9)
-        private static final int WING_COUNT = 7;
+        private static final int WING_COUNT = 8;
         private static final int VISIBLE_SLOTS = 5;
         private static final float MAX_SCROLL = (float) (WING_COUNT - VISIBLE_SLOTS);
-        private final String[] fallbackLabels = {
-                "2× 加速", "跳過演出", "全局指令", "機體詳情", "切換機體", "自動跳過", "畫面比例"
-        };
+        private final CommandPainter commands = new CommandPainter(dpf(1), sp(1));
+        private final String[] exitLabels = {"退出遊戲", "取消"};
 
         // Pre-allocated paints & geometry (zero per-frame allocations).
         private final Paint spritePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        private final Paint hotSpritePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final Paint glintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint railPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint holdArcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint halfHintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint confirmTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint scrollCuePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF dstRectF = new RectF();
@@ -1207,7 +1288,6 @@ public class MainActivity extends SDLActivity {
         private final RectF holdRectF = new RectF();
         private final Path glintPath = new Path();
         private final Path chevronPath = new Path();
-        private final ChamferDrawable[] fallbackChips = new ChamferDrawable[WING_COUNT];
         private final ChamferDrawable confirmYesBg;
         private final ChamferDrawable confirmNoBg;
 
@@ -1216,7 +1296,7 @@ public class MainActivity extends SDLActivity {
         private float openProgress = 0f; // 0 = closed, 1 = open
         private boolean opening = false;
 
-        // Rotary mechanical wheel scroll (0.0 = wings 0..4 visible, 2.0 = wings 2..6 visible).
+        // Rotary mechanical wheel scroll (0.0 = wings 0..4 visible, 3.0 = wings 3..7 visible).
         private float wheelScroll = 0f;
         private float downX = 0f, downY = 0f, downScroll = 0f;
         private boolean wheelDragging = false;
@@ -1237,15 +1317,6 @@ public class MainActivity extends SDLActivity {
             super(ctx);
             setClickable(true);
 
-            // Subtle +15% luminosity filter for active/hovered steel wing.
-            ColorMatrix cm = new ColorMatrix(new float[]{
-                    1.15f, 0f,    0f,    0f, 10f,
-                    0f,    1.15f, 0f,    0f, 12f,
-                    0f,    0f,    1.18f, 0f, 18f,
-                    0f,    0f,    0f,    1f, 0f
-            });
-            hotSpritePaint.setColorFilter(new ColorMatrixColorFilter(cm));
-
             railPaint.setStyle(Paint.Style.STROKE);
             railPaint.setStrokeWidth(dpf(1.0f));
 
@@ -1256,28 +1327,15 @@ public class MainActivity extends SDLActivity {
             scrollCuePaint.setStrokeCap(Paint.Cap.ROUND);
             scrollCuePaint.setStrokeJoin(Paint.Join.ROUND);
 
-            textPaint.setColor(STEEL_TEXT);
-            textPaint.setTextSize(sp(12f));
-            textPaint.setTextAlign(Paint.Align.CENTER);
-
             holdArcPaint.setStyle(Paint.Style.STROKE);
             holdArcPaint.setStrokeWidth(dpf(2.6f));
             holdArcPaint.setStrokeCap(Paint.Cap.ROUND);
             holdArcPaint.setColor(0xe6ff8888);
 
-            halfHintPaint.setTextSize(sp(10f));
-            halfHintPaint.setTextAlign(Paint.Align.CENTER);
-            halfHintPaint.setFakeBoldText(true);
-            halfHintPaint.setShadowLayer(dpf(2f), 0f, dpf(1f), 0xdd040814);
-
-            confirmTextPaint.setTextSize(sp(12f));
+            confirmTextPaint.setTextSize(Math.min(dp(16), sp(14f)));
             confirmTextPaint.setTextAlign(Paint.Align.CENTER);
             confirmTextPaint.setLetterSpacing(0.05f);
 
-            for (int i = 0; i < WING_COUNT; i++) {
-                fallbackChips[i] = new ChamferDrawable(dp(9), true);
-                fallbackChips[i].setPalette(0xd8141c3c, 0xc80d1229, 0x9978a8e6);
-            }
             confirmYesBg = new ChamferDrawable(dp(8), true);
             confirmYesBg.setPalette(0xe23c1a28, 0xd428101c, 0xd0ff8484);
             confirmNoBg = new ChamferDrawable(dp(8), true);
@@ -1394,7 +1452,7 @@ public class MainActivity extends SDLActivity {
             float cy = hubY();
             float maxUp = Math.max(dp(92), cy - dp(92));      // clean air gap below top-right radar
             float maxDown = Math.max(dp(92), getHeight() - cy - dp(40)); // clears bottom guide bar
-            return Math.min(Math.min(maxUp, maxDown), dp(142));
+            return Math.min(Math.min(maxUp, maxDown), dp(166));
         }
 
         private float slotAngle(float slot) {
@@ -1453,34 +1511,42 @@ public class MainActivity extends SDLActivity {
             snapAnim.start();
         }
 
-        private Bitmap wingBitmap(int i) {
+        private String wingLabel(int i) {
             switch (i) {
                 case 0:
-                    if (speedMode == SPEED_MODE_2X) return bmpWingSpeedOn;
-                    if (speedMode == SPEED_MODE_SMART) return bmpWingSpeedSmart;
-                    return bmpWingSpeedOff;
-                case 1: return bmpWingSkip;
-                case 2: return bmpWingCmd;
-                case 3: return bmpWingStatus;
-                case 4: return bmpWingCycle;
-                case 5: return autoSkipBattle ? bmpWingAutoSkipOn : bmpWingAutoSkipOff;
+                    if (speedMode == SPEED_MODE_2X) return "2× 加速中";
+                    return speedMode == SPEED_MODE_SMART ? "智能變速" : "1× 常速";
+                case 1: return "跳過演出";
+                case 2: return "全局指令";
+                case 3: return "機體詳情";
+                case 4:
+                    if (hot != 4) return "切換機體";
+                    return lastTouchX < nodeX(4) ? "上一機體" : "下一機體";
+                case 5: return autoSkipBattle ? "自動跳過 開" : "自動跳過 關";
                 case 6:
-                    if (displayScaleMode == SCALE_FIT_16X9) return bmpWingScale16x9;
-                    if (displayScaleMode == SCALE_SMART) return bmpWingScaleSmart;
-                    return bmpWingScaleStretch;
-                default: return null;
+                    if (displayScaleMode == SCALE_FIT_16X9) return "原生 16:9";
+                    return displayScaleMode == SCALE_SMART ? "畫面智能" : "畫面全屏";
+                case 7: return workshopBar.getVisibility() == View.VISIBLE ? "收起整備" : "整備操作";
+                default: throw new IllegalArgumentException("Unknown command");
             }
         }
 
-        private float wingDrawHeight() {
-            // Includes transparent shadow padding baked in 96px-tall sprites -> ~38dp visible plate.
-            return Math.min(dp(58), Math.max(dp(46), getHeight() * 0.145f));
+        private int wingAccent(int i) {
+            if (i == 7 && workshopBar.getVisibility() == View.VISIBLE) return CommandPainter.CYAN;
+            if ((i == 0 && speedMode == SPEED_MODE_2X) || (i == 5 && autoSkipBattle)
+                    || (i == 6 && displayScaleMode == SCALE_FIT_16X9)) return CommandPainter.GOLD;
+            if ((i == 0 && speedMode == SPEED_MODE_SMART)
+                    || (i == 6 && displayScaleMode == SCALE_SMART)) return CommandPainter.CYAN;
+            return CommandPainter.ICE;
         }
 
-        private float wingDrawWidth(int i, float h) {
-            // Unify all 7 wings to the canonical 239:96 (~2.49:1) Banpresto plate aspect ratio
-            // so scrolling through the rotary arc shows zero width jump between cards.
-            return h * (239f / 96f);
+        private float wingDrawHeight() {
+            // The two outer slot centers are separated by about 0.37 times the radius.
+            return Math.min(dp(48), radiusY() * .325f);
+        }
+
+        private float wingDrawWidth() {
+            return Math.min(dp(164), Math.min(getHeight() * .44f, getWidth() * .36f));
         }
 
         private float easeOutCubic(float t) {
@@ -1505,6 +1571,12 @@ public class MainActivity extends SDLActivity {
             float bgAlpha = easeOutCubic(Math.min(1f, t / 0.65f));
             canvas.drawColor((Math.round(bgAlpha * 0x5c) << 24) | 0x00060916);
 
+            // Confirmation replaces the wheel so neither labels nor hit targets overlap.
+            if (confirmExit) {
+                drawExitConfirmation(canvas);
+                return;
+            }
+
             // 2) Aged Banpresto radar arc (scales 0.55->1.0 & rotates smoothly with wheelScroll).
             float pCore = easeOutCubic(Math.min(1f, t / 0.72f));
             if (bmpRadarArc != null) {
@@ -1522,7 +1594,7 @@ public class MainActivity extends SDLActivity {
                 canvas.restore();
             }
 
-            // 3) 7-Wing Rotary Mecha Wheel sliding along 5-slot curved arc (+ metallic glint sweep).
+            // 3) Rotary Mecha Wheel sliding along 5-slot curved arc (+ metallic glint sweep).
             final float baseH = wingDrawHeight();
             for (int i = 0; i < WING_COUNT; i++) {
                 float slot = i - wheelScroll;
@@ -1545,67 +1617,40 @@ public class MainActivity extends SDLActivity {
 
                 // Subtle tactical guide hairline from iris core to deployed wing.
                 int railAlpha = Math.round(alphaK * (i == hot ? 145f : 44f));
-                int railColor = 0x007ab4f0;
-                if (i == 0 && speedMode == SPEED_MODE_2X) railColor = 0x00f0be64;
-                else if (i == 0 && speedMode == SPEED_MODE_SMART) railColor = 0x0064e0dc;
-                else if (i == 5 && autoSkipBattle) railColor = 0x00f0be64;
-                else if (i == 6 && displayScaleMode == SCALE_FIT_16X9) railColor = 0x00f0be64;
-                else if (i == 6 && displayScaleMode == SCALE_SMART) railColor = 0x0064e0dc;
-                railPaint.setColor((railAlpha << 24) | railColor);
+                int accent = wingAccent(i);
+                railPaint.setColor(accent);
+                railPaint.setAlpha(railAlpha);
                 canvas.drawLine(cx, cy, curX + dp(24), curY, railPaint);
 
-                float w = wingDrawWidth(i, baseH);
+                float w = wingDrawWidth();
                 float h = baseH;
                 float scale = (0.64f + 0.36f * Math.min(1.06f, railK))
                         * (0.80f + 0.20f * edgeVis)
                         * (i == hot ? 1.045f : 1f);
                 float hw = w * 0.5f * scale;
                 float hh = h * 0.5f * scale;
-                dstRectF.set(curX - hw, curY - hh, curX + hw, curY + hh);
+                commands.wing(canvas, i, wingLabel(i), curX, curY, 2 * hw, 2 * hh,
+                        accent, i == hot, alphaK);
 
-                Bitmap bmp = wingBitmap(i);
-                if (bmp != null) {
-                    Paint p = (i == hot) ? hotSpritePaint : spritePaint;
-                    p.setAlpha(Math.round(alphaK * (i == hot ? 255f : 238f)));
-                    canvas.drawBitmap(bmp, null, dstRectF, p);
-
-                    // Metallic steel glint sweep during final lock-on (local in 0.62..0.98).
-                    if (opening && local > 0.62f && local < 0.98f) {
-                        float g = (local - 0.62f) / 0.36f;
-                        float insetX = hw * 0.86f;
-                        float insetY = hh * 0.58f;
-                        float gx = (curX - insetX) + (insetX * 2f) * g;
-                        float bandW = dp(16);
-                        int ga = Math.round((float) Math.sin(g * Math.PI) * 84f * edgeVis);
-                        glintPaint.setColor((ga << 24) | 0x00dceeff);
-                        canvas.save();
-                        canvas.clipRect(curX - insetX, curY - insetY, curX + insetX, curY + insetY);
-                        glintPath.reset();
-                        glintPath.moveTo(gx - bandW, curY + insetY);
-                        glintPath.lineTo(gx - bandW * 0.2f, curY - insetY);
-                        glintPath.lineTo(gx + bandW * 0.8f, curY - insetY);
-                        glintPath.lineTo(gx, curY + insetY);
-                        glintPath.close();
-                        canvas.drawPath(glintPath, glintPaint);
-                        canvas.restore();
-                    }
-                } else {
-                    dstRect.set((int) dstRectF.left, (int) dstRectF.top,
-                            (int) dstRectF.right, (int) dstRectF.bottom);
-                    fallbackChips[i].setPressed(i == hot);
-                    fallbackChips[i].setBounds(dstRect);
-                    fallbackChips[i].draw(canvas);
-                    textPaint.setAlpha(Math.round(alphaK * 240f));
-                    float ty = curY - (textPaint.descent() + textPaint.ascent()) * 0.5f;
-                    canvas.drawText(fallbackLabels[i], curX, ty, textPaint);
-                }
-
-                // Wing 4 split-tap micro-hint when hovered (left = prev unit, right = next unit).
-                if (i == 4 && hot == 4 && openProgress > 0.9f && edgeVis > 0.8f) {
-                    boolean leftSide = lastTouchX < targetX;
-                    halfHintPaint.setColor(0xeef5d48a);
-                    canvas.drawText(leftSide ? "◄ 上一機體" : "下一機體 ►",
-                            curX, curY + hh * 0.86f, halfHintPaint);
+                // Metallic steel glint sweep during final lock-on (local in 0.62..0.98).
+                if (opening && local > 0.62f && local < 0.98f) {
+                    float g = (local - 0.62f) / 0.36f;
+                    float insetX = hw * 0.86f;
+                    float insetY = hh * 0.58f;
+                    float gx = (curX - insetX) + (insetX * 2f) * g;
+                    float bandW = dp(16);
+                    int ga = Math.round((float) Math.sin(g * Math.PI) * 84f * edgeVis);
+                    glintPaint.setColor((ga << 24) | 0x00dceeff);
+                    canvas.save();
+                    canvas.clipRect(curX - insetX, curY - insetY, curX + insetX, curY + insetY);
+                    glintPath.reset();
+                    glintPath.moveTo(gx - bandW, curY + insetY);
+                    glintPath.lineTo(gx - bandW * 0.2f, curY - insetY);
+                    glintPath.lineTo(gx + bandW * 0.8f, curY - insetY);
+                    glintPath.lineTo(gx, curY + insetY);
+                    glintPath.close();
+                    canvas.drawPath(glintPath, glintPaint);
+                    canvas.restore();
                 }
             }
 
@@ -1633,27 +1678,9 @@ public class MainActivity extends SDLActivity {
                 }
             }
 
-            // 4) Center Iris Core (mecha_iris_core.png, baked-in 「收起」, rotates -28->0 deg).
-            float coreSize = dp(68);
-            float coreScale = 0.50f + 0.50f * (opening ? overshootCurve(Math.min(1f, t / 0.72f), 0.7f) : pCore);
-            float coreRot = -28f * (1f - pCore);
-            if (bmpIrisCore != null) {
-                canvas.save();
-                canvas.translate(cx, cy);
-                canvas.rotate(coreRot);
-                canvas.scale(coreScale, coreScale);
-                float hr = coreSize * 0.5f;
-                dstRectF.set(-hr, -hr, hr, hr);
-                spritePaint.setAlpha(Math.round(255f * pCore));
-                canvas.drawBitmap(bmpIrisCore, null, dstRectF, spritePaint);
-                canvas.restore();
-            } else {
-                Paint fallbackHub = new Paint(Paint.ANTI_ALIAS_FLAG);
-                fallbackHub.setColor(0xe0121836);
-                canvas.drawCircle(cx, cy, dp(28) * coreScale, fallbackHub);
-                float ty = cy - (textPaint.descent() + textPaint.ascent()) * 0.5f;
-                canvas.drawText("收起", cx, ty, textPaint);
-            }
+            float coreScale = 0.50f + 0.50f * (opening
+                    ? overshootCurve(Math.min(1f, t / 0.72f), 0.7f) : pCore);
+            commands.hub(canvas, cx, cy, coreScale, -28f * (1f - pCore), pCore);
 
             // Long-press red-steel confirmation ring around iris core while holding.
             if (holdingHub && holdProgress > 0.02f) {
@@ -1661,37 +1688,35 @@ public class MainActivity extends SDLActivity {
                 holdRectF.set(cx - r, cy - r, cx + r, cy + r);
                 canvas.drawArc(holdRectF, -90f, 360f * holdProgress, false, holdArcPaint);
             }
+        }
 
-            // 5) Exit Confirmation Chips (placed cleanly left of hub, 100% on-screen).
-            if (confirmExit) {
-                String[] cLabels = {"退出遊戲", "取消"};
-                for (int i = 0; i < 2; i++) {
-                    float ex = confirmChipX(i), ey = confirmChipY();
-                    dstRect.set((int) (ex - dp(44)), (int) (ey - dp(16)),
-                            (int) (ex + dp(44)), (int) (ey + dp(16)));
-                    ChamferDrawable bg = (i == 0) ? confirmYesBg : confirmNoBg;
-                    bg.setBounds(dstRect);
-                    bg.draw(canvas);
-                    confirmTextPaint.setColor(i == 0 ? 0xffff9898 : STEEL_TEXT);
-                    float ty = ey - (confirmTextPaint.descent() + confirmTextPaint.ascent()) * 0.5f;
-                    canvas.drawText(cLabels[i], ex, ty, confirmTextPaint);
-                }
+        private void drawExitConfirmation(Canvas canvas) {
+            for (int i = 0; i < 2; i++) {
+                float ex = confirmChipX(i), ey = confirmChipY();
+                dstRect.set((int) (ex - dp(50)), (int) (ey - dp(22)),
+                        (int) (ex + dp(50)), (int) (ey + dp(22)));
+                ChamferDrawable bg = (i == 0) ? confirmYesBg : confirmNoBg;
+                bg.setBounds(dstRect);
+                bg.draw(canvas);
+                confirmTextPaint.setColor(i == 0 ? 0xffff9898 : STEEL_TEXT);
+                float ty = ey - (confirmTextPaint.descent() + confirmTextPaint.ascent()) * 0.5f;
+                canvas.drawText(exitLabels[i], ex, ty, confirmTextPaint);
             }
         }
 
         private float confirmChipX(int i) {
-            return hubX() - (i == 0 ? dp(116) : dp(22));
+            return hubX() - (i == 0 ? dp(136) : dp(28));
         }
 
         private float confirmChipY() {
-            return Math.min(getHeight() - dp(46), hubY() + dp(56));
+            return hubY();
         }
 
         private int hitConfirmChip(float x, float y) {
             if (!confirmExit) return -1;
             float ey = confirmChipY();
             for (int i = 0; i < 2; i++) {
-                if (Math.abs(x - confirmChipX(i)) <= dp(48) && Math.abs(y - ey) <= dp(22)) {
+                if (Math.abs(x - confirmChipX(i)) <= dp(50) && Math.abs(y - ey) <= dp(24)) {
                     return i;
                 }
             }
@@ -1699,7 +1724,7 @@ public class MainActivity extends SDLActivity {
         }
 
         private int hitNode(float x, float y) {
-            float halfW = dp(70);
+            float halfW = wingDrawWidth() * .5f;
             float halfH = dp(24);
             int best = -1;
             float bestDist = Float.MAX_VALUE;
@@ -1869,9 +1894,9 @@ public class MainActivity extends SDLActivity {
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     cycleSpeedMode();
                     break;
-                case 1: // 跳過演出 / 縮放切換
+                case 1: // Dialogue can share the 3D scene flag with battle playback.
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                    nativePulseButton(PAD_OPTIONS);
+                    nativePulseButton(PAD_R1 | PAD_OPTIONS);
                     break;
                 case 2: // 全局指令（修正：SRW OG PS4 實機 SQUARE = 全局檢索/指令，TRIANGLE = 機體詳情）
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
@@ -1893,6 +1918,10 @@ public class MainActivity extends SDLActivity {
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     cycleDisplayScale();
                     return;
+                case 7:
+                    workshopBar.setVisibility(workshopBar.getVisibility() == View.VISIBLE
+                            ? View.GONE : View.VISIBLE);
+                    break;
                 default:
                     break;
             }
@@ -1932,10 +1961,16 @@ public class MainActivity extends SDLActivity {
 
     /**
      * Android edge-back / Back key -> in-game Cancel (CROSS).
-     * Double-back within 2s exits cleanly.
+     * Double-back backgrounds the task. Only explicit exit confirmation closes SDL.
      */
     private void handleSystemBack() {
+        if (savePicker != null && savePicker.active()) {
+            savePicker.back();
+            return;
+        }
+        cancelTacticalInput();
         if (radialView != null && radialView.isShowingOrOpening()) {
+            lastBackPressedAt = -1;
             if (radialView.confirmExit) {
                 radialView.confirmExit = false;
                 radialView.invalidate();
@@ -1945,9 +1980,11 @@ public class MainActivity extends SDLActivity {
             return;
         }
         markGestureLearned(GESTURE_BACK);
-        long now = System.currentTimeMillis();
-        if (now - lastBackPressedAt < 2000) {
-            finish();
+        long now = SystemClock.uptimeMillis();
+        if (lastBackPressedAt >= 0 && now - lastBackPressedAt < 2000) {
+            lastBackPressedAt = -1;
+            // Preserve SDLActivity and its native session, just like pressing Home.
+            moveTaskToBack(true);
             return;
         }
         lastBackPressedAt = now;
@@ -1967,10 +2004,11 @@ public class MainActivity extends SDLActivity {
 
     /**
      * Bidirectional Touch <-> Gamepad recovery + Tier 2 graduation + Tier 3 tactile feedback.
-     * Never consumes gameplay touches — SDL surface receives every touch event untouched.
+     * Route recognized single-finger actions once. Leave overlay controls and gamepads alone.
      */
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (savePicker != null && savePicker.active()) return super.dispatchTouchEvent(ev);
         int src = ev.getSource();
         int action = ev.getActionMasked();
 
@@ -1981,6 +2019,7 @@ public class MainActivity extends SDLActivity {
         }
 
         boolean overlayInteractive = (radialView != null && radialView.isShowingOrOpening())
+                || isTouchInsideView(workshopBar, ev.getRawX(), ev.getRawY())
                 || isTouchInsideView(handleZone, ev.getRawX(), ev.getRawY())
                 || isTouchInsideView(speedBadgeView, ev.getRawX(), ev.getRawY())
                 || isTouchInsideView(autoSkipBadgeView, ev.getRawX(), ev.getRawY());
@@ -1996,8 +2035,6 @@ public class MainActivity extends SDLActivity {
                     if (trackGameplayTouch) {
                         touchDownX = ev.getX();
                         touchDownY = ev.getY();
-                        lastHapticX = touchDownX;
-                        lastHapticY = touchDownY;
                         touchDownMs = ev.getEventTime();
                         touchMoved = false;
                         touchMulti = false;
@@ -2012,18 +2049,9 @@ public class MainActivity extends SDLActivity {
                     if (trackGameplayTouch) {
                         float dx = ev.getX() - touchDownX;
                         float dy = ev.getY() - touchDownY;
-                        if (!touchMoved && Math.hypot(dx, dy) > dp(24)) {
+                        if (!touchMoved && Math.hypot(dx, dy) > dp(8)) {
                             touchMoved = true;
                             markGestureLearned(GESTURE_DRAG);
-                        }
-                        // Calibrated 48dp grid-step CLOCK_TICK haptic matching window_android.cpp.
-                        if (ev.getPointerCount() == 1
-                                && Math.hypot(ev.getX() - lastHapticX, ev.getY() - lastHapticY) >= dp(48)) {
-                            lastHapticX = ev.getX();
-                            lastHapticY = ev.getY();
-                            if (overlayRoot != null) {
-                                overlayRoot.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                            }
                         }
                     }
                     break;
@@ -2050,6 +2078,11 @@ public class MainActivity extends SDLActivity {
                     break;
             }
         }
+        if (tacticalInput != null && tacticalInput.dispatch(ev,
+                !overlayInteractive && !gamepadAttached,
+                displayScaleMode)) {
+            return true;
+        }
         return super.dispatchTouchEvent(ev);
     }
 
@@ -2057,54 +2090,25 @@ public class MainActivity extends SDLActivity {
     // Intercept KEYCODE_BACK before SDLActivity consumes it so edge-back always maps to Cancel.
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (savePicker != null && savePicker.active())
+            return savePicker.key(event) || super.dispatchKeyEvent(event);
+        if (controller != null && controller.key(event)) return true;
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 handleSystemBack();
             }
             return true;
         }
-        int src = event.getSource();
-        int keyCode = event.getKeyCode();
-        boolean isPadKey = KeyEvent.isGamepadButton(keyCode)
-                || (keyCode >= KeyEvent.KEYCODE_DPAD_UP && keyCode <= KeyEvent.KEYCODE_DPAD_CENTER);
-        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && isPadKey
-                && ((src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-                    || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)) {
-            setOverlayHidden(true);
-        }
         return super.dispatchKeyEvent(event);
     }
 
-    private static final int[] TAKEOVER_AXES = {
-            MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ,
-            MotionEvent.AXIS_RX, MotionEvent.AXIS_RY, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y
-    };
-    private final SparseIntArray padAxesBeyondDeadzone = new SparseIntArray();
-
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        int source = event.getSource();
-        if (event.getActionMasked() == MotionEvent.ACTION_MOVE
-                && (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
-            InputDevice device = event.getDevice();
-            int id = event.getDeviceId();
-            int previous = padAxesBeyondDeadzone.get(id);
-            int active = 0;
-            for (int i = 0; i < TAKEOVER_AXES.length; i++) {
-                int axis = TAKEOVER_AXES[i];
-                InputDevice.MotionRange range = device == null ? null : device.getMotionRange(axis, source);
-                if (range == null || range.getMin() >= 0 || range.getMax() <= 0) continue;
-                int bit = 1 << i;
-                float deadzone = Math.max(0.20f, range.getFlat());
-                float value = Math.abs(event.getAxisValue(axis));
-                if (value > (((previous & bit) != 0) ? deadzone * 0.75f : deadzone)) active |= bit;
-            }
-            if (active == 0) padAxesBeyondDeadzone.delete(id);
-            else padAxesBeyondDeadzone.put(id, active);
-            // Held stick/noise after a touch handoff is not a new action. Directional channels
-            // re-arm independently after returning through their deadzone.
-            if ((active & ~previous) != 0) setOverlayHidden(true);
+        if (savePicker != null && savePicker.active()) {
+            savePicker.motion(event);
+            return true;
         }
+        if (controller != null && controller.motion(event)) return true;
         return super.dispatchGenericMotionEvent(event);
     }
 
@@ -2116,7 +2120,10 @@ public class MainActivity extends SDLActivity {
                 return;
             }
             gamepadAttached = hide;
-            if (hide) trackGameplayTouch = false;
+            if (hide) {
+                cancelTacticalInput();
+                trackGameplayTouch = false;
+            }
             overlayRoot.setVisibility(hide ? View.GONE : View.VISIBLE);
             if (hide) {
                 closeAllPanelsImmediate();
@@ -2127,7 +2134,7 @@ public class MainActivity extends SDLActivity {
     }
 
     @Override
-    protected String[] getArguments() {
+    public String[] getArguments() {
         // getExternalFilesDir(null) == /sdcard/Android/data/dev.wie.ps4recomp/files
         java.io.File ext = getExternalFilesDir(null);
         String base = (ext != null) ? ext.getAbsolutePath() : getFilesDir().getAbsolutePath();
