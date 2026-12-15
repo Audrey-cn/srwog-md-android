@@ -192,7 +192,12 @@ Replace `<applicationId>` with the installed package name (for example, `dev.wie
 
 ---
 
-## Credits & License
+## Credits, Special Thanks & License
+
+> [!NOTE]
+> **Special Thanks / 特别鸣谢 — [@TrombeCryB](https://github.com/TrombeCryB)**
+> Huge thanks to **[@TrombeCryB](https://github.com/TrombeCryB)** for **[PR #4](https://github.com/Audrey-cn/srwog-md-android/pull/4)**, which contributed native Android Gamepad support, the interactive Save/Load picker with overwrite confirmation, the invisible analog stick, background-resume preservation, Adreno 840 Turnip 1080p & async presentation, 4-language controls documentation, and 8 automated test suites.
+> 特别鸣谢 **[@TrombeCryB](https://github.com/TrombeCryB)** 在 **[PR #4](https://github.com/Audrey-cn/srwog-md-android/pull/4)** 中的高质量贡献：补全了 Android 原生手柄、交互式存/读档弹窗、隐形左摇杆、双击返回后台保活、Adreno 840 Turnip 1080p 与异步呈现优化、四语操作说明及 8 套自动化测试。
 
 - **Android ARM64 Port, Direct Touch UX & M6.1 Hardening**: **[Audrey-cn](https://github.com/Audrey-cn)**
 - **Gamepad, Interactive Save Picker, Invisible Stick & Adreno 840 Async Presentation (PR #4)**: **[TrombeCryB](https://github.com/TrombeCryB)**
