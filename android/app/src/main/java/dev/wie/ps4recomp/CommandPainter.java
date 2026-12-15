@@ -1,0 +1,152 @@
+package dev.wie.ps4recomp;
+
+import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Shader;
+import android.graphics.Typeface;
+
+/** Native-size command plates. Only geometry is scaled; labels are drawn in physical pixels. */
+final class CommandPainter {
+    static final int ICE = 0xff9accff;
+    static final int GOLD = 0xffffd47d;
+    static final int CYAN = 0xff7ff5ee;
+
+    private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint type = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+    private final Paint panel = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path outline = new Path();
+    private final Path glyph = new Path();
+    private final float density;
+    private final float fontScale;
+
+    CommandPainter(float density, float scaledDensity) {
+        this.density = density;
+        fontScale = Math.min(1.2f, scaledDensity / density);
+        type.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        type.setTextAlign(Paint.Align.CENTER);
+        type.setFakeBoldText(true);
+        ink.setStrokeJoin(Paint.Join.ROUND);
+        ink.setStrokeCap(Paint.Cap.ROUND);
+        panel.setShader(new LinearGradient(0, -22, 0, 22,
+                new int[]{0xff274a77, 0xff12274c, 0xff0a1733},
+                new float[]{0, .42f, 1}, Shader.TileMode.CLAMP));
+        outline.moveTo(-79, -8);
+        outline.lineTo(-64, -22);
+        outline.lineTo(79, -22);
+        outline.lineTo(69, 12);
+        outline.lineTo(58, 22);
+        outline.lineTo(-79, 22);
+        outline.close();
+    }
+
+    private void label(Canvas c, String text, float x, float y, float px,
+                       float maxWidth, int color, int alpha) {
+        type.setColor(color);
+        type.setAlpha(alpha);
+        type.setTextSize(px * fontScale);
+        float measured = type.measureText(text);
+        if (measured > maxWidth) type.setTextSize(type.getTextSize() * maxWidth / measured);
+        c.drawText(text, Math.round(x), Math.round(y - (type.ascent() + type.descent()) / 2), type);
+    }
+
+    void wing(Canvas c, int index, String caption, float x, float y, float width, float height,
+              int accent, boolean pressed, float opacity) {
+        float sx = width / 160f, sy = height / 46f;
+        int alpha = Math.round(255 * opacity);
+        c.save();
+        c.translate(x, y);
+        c.scale(sx, sy);
+        panel.setAlpha(alpha);
+        c.drawPath(outline, panel);
+        ink.setStyle(Paint.Style.FILL);
+        ink.setColor(accent);
+        ink.setAlpha(Math.round(alpha * (pressed ? .32f : .065f)));
+        c.drawPath(outline, ink);
+        ink.setStyle(Paint.Style.STROKE);
+        ink.setStrokeWidth(pressed ? 2.2f : 1.2f);
+        ink.setColor(pressed ? 0xffffffff : accent);
+        ink.setAlpha(alpha);
+        c.drawPath(outline, ink);
+        ink.setStrokeWidth(2.4f);
+        c.drawLine(-63, -20, -31, -20, ink);
+        c.drawLine(33, 20, 57, 20, ink);
+        ink.setStrokeWidth(1);
+        ink.setAlpha(alpha / 3);
+        c.drawLine(-39, -12, -39, 12, ink);
+        ink.setAlpha(alpha);
+        ink.setStrokeWidth(2);
+        c.translate(-57, 0);
+        drawSymbol(c, index);
+        c.restore();
+        float size = Math.min(18 * sx, height * .42f);
+        label(c, caption, x + 12 * sx, y, size, 94 * sx, 0xfff6fbff, alpha);
+    }
+
+    private void drawSymbol(Canvas c, int index) {
+        glyph.rewind();
+        switch (index) {
+            case 0: // Speed
+            case 1: // Skip
+            case 5: // Auto-skip
+                for (int x = -8; x <= 0; x += 8) {
+                    glyph.moveTo(x, -6);
+                    glyph.lineTo(x + 6, 0);
+                    glyph.lineTo(x, 6);
+                }
+                if (index != 0) c.drawLine(10, -7, 10, 7, ink);
+                if (index == 5) c.drawLine(-8, 10, 8, 10, ink);
+                break;
+            case 2: // Command list
+                for (int y = -6; y <= 6; y += 6) {
+                    c.drawPoint(-8, y, ink);
+                    c.drawLine(-3, y, 8, y, ink);
+                }
+                break;
+            case 3: // Unit details
+                c.drawCircle(0, 0, 9, ink);
+                c.drawPoint(0, -4, ink);
+                c.drawLine(0, 0, 0, 5, ink);
+                break;
+            case 4: // Two independently tappable halves
+                glyph.moveTo(-4, -5);
+                glyph.lineTo(-9, 0);
+                glyph.lineTo(-4, 5);
+                glyph.moveTo(4, -5);
+                glyph.lineTo(9, 0);
+                glyph.lineTo(4, 5);
+                break;
+            case 6: // Aspect ratio
+                c.drawRoundRect(-10, -7, 10, 7, 1, 1, ink);
+                c.drawRect(-5, -3, 5, 3, ink);
+                break;
+        }
+        c.drawPath(glyph, ink);
+    }
+
+    void hub(Canvas c, float x, float y, float scale, float rotation, float opacity) {
+        float unit = density * scale;
+        int alpha = Math.round(255 * opacity);
+        c.save();
+        c.translate(x, y);
+        c.rotate(rotation);
+        c.scale(unit, unit);
+        ink.setStyle(Paint.Style.FILL);
+        ink.setColor(0xff102344);
+        ink.setAlpha(alpha);
+        c.drawCircle(0, 0, 31, ink);
+        ink.setStyle(Paint.Style.STROKE);
+        ink.setStrokeWidth(1);
+        ink.setColor(ICE);
+        ink.setAlpha(alpha / 2);
+        c.drawCircle(0, 0, 26, ink);
+        ink.setAlpha(alpha);
+        ink.setStrokeWidth(2);
+        for (int angle = 0; angle < 360; angle += 90) {
+            c.drawArc(-30, -30, 30, 30, angle + 6, 78, false, ink);
+        }
+        c.restore();
+        label(c, "收起", x, y, 16 * unit, 41 * unit, 0xffffffff, alpha);
+    }
+}
