@@ -69,6 +69,7 @@ public class MainActivity extends SDLActivity {
 
     // M2a: pad bridge (android_entry.c -> ps4_pad_map.h bits).
     private static native void nativePulseButton(int mask);
+    private SavePicker savePicker;
     private AndroidGamepad controller;
     private static native void nativeSetGamepad(int buttons, float lx, float ly, float rx, float ry,
                                                 float l2, float r2);
@@ -191,6 +192,7 @@ public class MainActivity extends SDLActivity {
     private final Runnable scenePollTask = new Runnable() {
         @Override
         public void run() {
+            savePicker.sync();
             int nextState = SCENE_GAMEPLAY_MAP;
             try {
                 nextState = nativeGetSceneState();
@@ -215,7 +217,7 @@ public class MainActivity extends SDLActivity {
                 liveScene = nativeGetSceneState();
             } catch (Throwable ignored) {
             }
-            if (autoSkipBattle && liveScene == SCENE_BATTLE_3D) {
+            if (!savePicker.active() && autoSkipBattle && liveScene == SCENE_BATTLE_3D) {
                 try {
                     android.util.Log.i("PS4RecompAndroid", "AUTO_SKIP_BATTLE pulse PAD_CROSS in SCENE_BATTLE_3D");
                     nativePulseButton(PAD_CROSS);
@@ -269,6 +271,16 @@ public class MainActivity extends SDLActivity {
 
         loadAgedMechaSprites();
         buildNativeOverlay();
+        // Keep the picker above both SDL and the gamepad-hidden touch overlay.
+        savePicker = new SavePicker(this, () -> {
+            cancelTacticalInput();
+            controller.clear();
+            closeAllPanelsImmediate();
+            lastBackPressedAt = -1;
+            nativeSetDirectTouchSuppressed(true);
+        }, () -> nativeSetDirectTouchSuppressed(gamepadAttached));
+        addContentView(savePicker, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         applyEffectiveSpeedAndBadges(false);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             OnBackInvokedCallback cb = this::handleSystemBack;
@@ -1952,6 +1964,10 @@ public class MainActivity extends SDLActivity {
      * Double-back backgrounds the task. Only explicit exit confirmation closes SDL.
      */
     private void handleSystemBack() {
+        if (savePicker != null && savePicker.active()) {
+            savePicker.back();
+            return;
+        }
         cancelTacticalInput();
         if (radialView != null && radialView.isShowingOrOpening()) {
             lastBackPressedAt = -1;
@@ -1992,6 +2008,7 @@ public class MainActivity extends SDLActivity {
      */
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (savePicker != null && savePicker.active()) return super.dispatchTouchEvent(ev);
         int src = ev.getSource();
         int action = ev.getActionMasked();
 
@@ -2073,6 +2090,8 @@ public class MainActivity extends SDLActivity {
     // Intercept KEYCODE_BACK before SDLActivity consumes it so edge-back always maps to Cancel.
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (savePicker != null && savePicker.active())
+            return savePicker.key(event) || super.dispatchKeyEvent(event);
         if (controller != null && controller.key(event)) return true;
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
@@ -2085,6 +2104,10 @@ public class MainActivity extends SDLActivity {
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (savePicker != null && savePicker.active()) {
+            savePicker.motion(event);
+            return true;
+        }
         if (controller != null && controller.motion(event)) return true;
         return super.dispatchGenericMotionEvent(event);
     }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Android libSceSaveDataDialog runtime implementation (headless/auto-answer mode).
+// Android libSceSaveDataDialog runtime with an interactive save/load picker.
 // Mirrors the validated host state machine in pkg/runtime/modules/libSceSaveDataDialog/ps4_savedata_dialog.m
 // without AppKit/Cocoa UI: preserves caller guest pointers in OrbisSaveDataDialogResult,
 // distinguishes waits-for-Close dialogs (PROGRESS_BAR / SYS_PROGRESS / BTN_NONE), returns
@@ -21,6 +21,7 @@
 
 #ifdef __ANDROID__
 #include <android/log.h>
+#include <jni.h>
 #endif
 
 #define SDD_DIRNAME_SIZE 32
@@ -421,8 +422,104 @@ static int sdd_auto_pick(const SddSpec *s) {
     return s->first_save >= 0 ? s->first_save : 0;
 }
 
+// The interactive SDL app owns LIST dialogs. CLI tests retain their scripted choices.
+// All selection and generation checks use the same lock as Open/Close/Terminate.
+static bool g_sdd_interactive;
+
+void ps4_android_enable_save_picker(void) {
+    pthread_mutex_lock(&g_sdd_mutex);
+    g_sdd_interactive = true;
+    pthread_mutex_unlock(&g_sdd_mutex);
+}
+
+static bool sdd_is_picker_locked(void) {
+    return g_sdd_interactive && g_sdd_status == ORBIS_COMMON_DIALOG_STATUS_RUNNING &&
+           g_sdd_spec.mode == ORBIS_SAVE_DATA_DIALOG_MODE_LIST &&
+           (g_sdd_spec.type == ORBIS_SAVE_DATA_DIALOG_TYPE_SAVE ||
+            g_sdd_spec.type == ORBIS_SAVE_DATA_DIALOG_TYPE_LOAD);
+}
+
+static bool sdd_choose_locked(uint64_t generation, int index, bool confirmed) {
+    if (!sdd_is_picker_locked() || generation != g_sdd_generation) return false;
+    if (index == -1) {
+        sdd_finish_locked(ORBIS_COMMON_DIALOG_RESULT_USER_CANCELED, SDD_BUTTON_INVALID, -1);
+        return true;
+    }
+    if (index < 0 || index >= g_sdd_spec.entry_count) return false;
+    const bool is_new = g_sdd_spec.entries[index].is_new;
+    if (g_sdd_spec.type == ORBIS_SAVE_DATA_DIALOG_TYPE_SAVE && !is_new && !confirmed) return false;
+    if (g_sdd_spec.type == ORBIS_SAVE_DATA_DIALOG_TYPE_LOAD && is_new) return false;
+    sdd_finish_locked(ORBIS_COMMON_DIALOG_RESULT_OK, SDD_BUTTON_INVALID, index);
+    return true;
+}
+
+#ifdef __ANDROID__
+JNIEXPORT jlong JNICALL Java_dev_wie_ps4recomp_SavePicker_pending(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_sdd_mutex);
+    jlong generation = sdd_is_picker_locked() ? (jlong)g_sdd_generation : 0;
+    pthread_mutex_unlock(&g_sdd_mutex);
+    return generation;
+}
+
+// Pass bounded UTF-8 bytes to Java. Game metadata is not JNI modified UTF-8.
+static bool sdd_put(JNIEnv *env, jobjectArray array, int index, const char *data, size_t size) {
+    jbyteArray bytes = (*env)->NewByteArray(env, (jsize)size);
+    if (!bytes) return false;
+    (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)size, (const jbyte *)data);
+    if (!(*env)->ExceptionCheck(env)) (*env)->SetObjectArrayElement(env, array, index, bytes);
+    (*env)->DeleteLocalRef(env, bytes);
+    return !(*env)->ExceptionCheck(env);
+}
+
+JNIEXPORT jobjectArray JNICALL Java_dev_wie_ps4recomp_SavePicker_snapshot(
+    JNIEnv *env, jclass cls, jlong generation) {
+    (void)cls;
+    jclass bytes = (*env)->FindClass(env, "[B");
+    if (!bytes) return NULL;
+    jobjectArray rows = NULL;
+    pthread_mutex_lock(&g_sdd_mutex);
+    if (sdd_is_picker_locked() && (uint64_t)generation == g_sdd_generation) {
+        const SddSpec *s = &g_sdd_spec;
+        // Header = type, focus (0..255). Each item keeps its original result index.
+        const char header[] = {(char)s->type, (char)s->focus};
+        rows = (*env)->NewObjectArray(env, 1 + s->entry_count * 3, bytes, NULL);
+        if (rows && sdd_put(env, rows, 0, header, sizeof(header))) {
+            for (int i = 0; i < s->entry_count; ++i) {
+                const SddEntry *entry = &s->entries[i];
+                if (entry->is_new) continue; // null timestamp distinguishes new from time zero
+                const Ps4SaveDataParam *p = &entry->param;
+                char time[32];
+                snprintf(time, sizeof(time), "%lld", (long long)p->mtime);
+                const char *title = p->subTitle[0] ? p->subTitle : p->title;
+                int j = 1 + 3 * i;
+                if (!sdd_put(env, rows, j, time, strlen(time)) ||
+                    !sdd_put(env, rows, j + 1, title, strnlen(title, sizeof(p->title))) ||
+                    !sdd_put(env, rows, j + 2, p->detail, strnlen(p->detail, sizeof(p->detail)))) break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_sdd_mutex);
+    return rows;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_wie_ps4recomp_SavePicker_choose(
+    JNIEnv *env, jclass cls, jlong generation, jint index, jboolean confirmed) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_sdd_mutex);
+    bool accepted = sdd_choose_locked((uint64_t)generation, index, confirmed);
+    pthread_mutex_unlock(&g_sdd_mutex);
+    return accepted ? JNI_TRUE : JNI_FALSE;
+}
+#endif
+
 static bool sdd_close_locked(void) {
     if (g_sdd_status != ORBIS_COMMON_DIALOG_STATUS_RUNNING) return false;
+    if (sdd_is_picker_locked()) {
+        sdd_choose_locked(g_sdd_generation, -1, false);
+        g_sdd_generation++;
+        return true;
+    }
     g_sdd_generation++;
     int sel = g_sdd_spec.mode != ORBIS_SAVE_DATA_DIALOG_MODE_LIST && g_sdd_spec.first_save >= 0
                   ? g_sdd_spec.first_save : -1;
@@ -495,7 +592,7 @@ static int32_t sdd_open(const GuestContext *ctx, const OrbisSaveDataDialogParam 
     sdd_log("Open: mode=%d dispType=%d entries=%d focus=%d(pos %u) sys=%u user_btn=%u err=0x%x sdk=0x%x %s",
             (int)param->mode, (int)param->dispType, spec.entry_count, spec.focus, spec.focus_pos,
             spec.sys_type, spec.user_btn, spec.error_code, g_sdd_sdk_version,
-            until_close ? "(until close)" : "(auto)");
+            until_close ? "(until close)" : sdd_is_picker_locked() ? "(picker)" : "(auto)");
     if (spec.msg) {
         sdd_log("  msg: %.200s", spec.msg);
     }
@@ -519,7 +616,8 @@ OrbisCommonDialogStatus sceSaveDataDialogGetStatus(void) {
 
 OrbisCommonDialogStatus sceSaveDataDialogUpdateStatus(void) {
     pthread_mutex_lock(&g_sdd_mutex);
-    if (g_sdd_status == ORBIS_COMMON_DIALOG_STATUS_RUNNING && !sdd_waits_for_close(&g_sdd_spec)) {
+    if (g_sdd_status == ORBIS_COMMON_DIALOG_STATUS_RUNNING && !sdd_is_picker_locked() &&
+        !sdd_waits_for_close(&g_sdd_spec)) {
         if (g_sdd_spec.mode == ORBIS_SAVE_DATA_DIALOG_MODE_LIST) {
             int sel = sdd_auto_pick(&g_sdd_spec);
             if (sel >= 0) {

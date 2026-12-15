@@ -397,6 +397,8 @@ JNIEXPORT jint JNICALL Java_dev_wie_ps4recomp_MainActivity_nativeGetSceneState(
 /* M1c Phase 3B: shadPS4 Liverpool/Presenter + pumped guest (docs/13 §3 contracts). */
 #include "m1c_host.h"
 
+extern void ps4_android_enable_save_picker(void);
+
 __attribute__((visibility("default")))
 int SDL_main(int argc, char **argv) {
     /* M1c Phase3A: Android 8 GB memory waterline (总工程师). The desktop default
@@ -423,5 +425,6 @@ int SDL_main(int argc, char **argv) {
     if (arg_value(argc, argv, "--m0-null-guest")) {
         return android_run(base);
     }
+    ps4_android_enable_save_picker();
     return m1c_guest_main(argc, argv, base);
 }
