@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- M0 uses a null GPU backend. Vulkan is only needed from M1 on, so do not filter
-         devices out of the install. -->
+    <!-- Keep the runtime installable on devices with system Vulkan fallback. -->
     <uses-feature android:name="android.hardware.vulkan.version" android:required="false" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
 

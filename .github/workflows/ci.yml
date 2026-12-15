@@ -1,37 +1,49 @@
-name: Verify
+name: Android CI
 
 on:
   pull_request:
   push:
     branches:
       - main
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  go:
-    name: Build, vet and test
-    runs-on: macos-latest
-    timeout-minutes: 30
-
+  android-java-r8:
+    name: Android SDK 35 / Java and R8 (asset-free)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
         with:
-          submodules: recursive
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
+          persist-credentials: false
+      - name: Checkout SDL Java glue (SDL 3.2.24)
+        uses: actions/checkout@v4
         with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Build
-        run: go build ./...
-
-      - name: Vet
-        run: go vet ./...
-
-      - name: Test
-        run: go test -count=1 ./...
+          repository: libsdl-org/SDL
+          ref: a8589a84226a6202831a3d49ff4edda4acab9acd
+          path: android/app/build/dependencies/SDL
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK platform and build tools
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Unit-test the artifact boundary
+        run: python3 -m unittest discover -s android/scripts -p 'test_release_apk.py'
+      - name: Assemble unsigned release Java shell and run R8
+        working-directory: android
+        env:
+          SDL3_SRC: ${{ github.workspace }}/android/app/build/dependencies/SDL
+        run: bash gradlew --no-daemon -PsrwCiJavaOnly=true :app:assembleRelease
+      - name: Check R8 output and APK contents
+        run: |
+          artifact=android/app/build/ci-java-only/outputs
+          python3 android/scripts/check_release_apk.py --java-only \
+            "$artifact/apk/release/app-release-unsigned.apk" "$artifact/mapping/release/mapping.txt"
+      # Never upload the nonplayable shell and never request, build, or publish
+      # a local BYOG payload on GitHub-hosted runners.
