@@ -15,7 +15,7 @@
 #include "common/assert.h"
 #include "core/emulator_settings.h"
 #include "ps4rt_display_scale.h"
-#include "video_core/host_shaders/FS_TRI_VERT.h"
+#include "video_core/host_shaders/fs_tri_vert.h"
 #include "video_core/host_shaders/POST_PROCESS_CAS_FRAG.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"

@@ -12,10 +12,10 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/texture_cache/texture_cache.h"
-#include "video_core/host_shaders/DEPTH_RESAMPLE_FRAG.h"
-#include "video_core/host_shaders/DEPTH_STENCIL_RESAMPLE_FRAG.h"
-#include "video_core/host_shaders/DEPTH_STENCIL_BITS_FRAG.h"
-#include "video_core/host_shaders/FS_TRI_VERT.h"
+#include "video_core/host_shaders/depth_resample_frag.h"
+#include "video_core/host_shaders/depth_stencil_resample_frag.h"
+#include "video_core/host_shaders/depth_stencil_bits_frag.h"
+#include "video_core/host_shaders/fs_tri_vert.h"
 #include "ps4rt_toggles.h"
 #include <cstdio>
 #include <cstdlib>

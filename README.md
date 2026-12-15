@@ -87,6 +87,12 @@ ps4-recomp -target android -compile=false -o build-android /path/to/your/local/e
 bash android/scripts/build_android.sh --release --debug-key
 ```
 
+### Touch controls and scene resolution
+
+Hold one finger anywhere on the game surface to set the left stick origin. Drag to steer, move back to center to stop, or lift to release. A drag never confirms a choice. Short taps keep the direct selection controls. The right-edge command wheel remains available.
+
+On Adreno 840 with Turnip the default internal scene resolution is 720p. To override it, place a readable `render_scale.txt` next to `app0/` in the app's external files directory. Use one line, `scale=900`, `scale=1080` or `scale=720`, then restart the app. The Android controls retain the display resolution.
+
 ### Stage Your Local BYOG Data on Device
 The runtime reads game data from external app storage — **never** from inside the APK:
 

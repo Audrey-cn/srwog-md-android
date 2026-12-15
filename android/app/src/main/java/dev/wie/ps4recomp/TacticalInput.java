@@ -19,23 +19,23 @@ final class TacticalInput {
     private final SurfaceView surface;
     private final TouchTarget target = new TouchTarget();
     private final Bitmap image = Bitmap.createBitmap(TouchTarget.W, TouchTarget.H, Bitmap.Config.ARGB_8888);
-    private final float density;
+    private final FloatingStick stick;
     private MotionEvent down, up;
-    private boolean forwarding, moved, ready, copying, tracking, confirmTile;
+    private boolean forwarding, copying, confirmTile;
     private int generation, scale, held, horizontal, vertical, attempts;
     private int[] viewport;
     private float fingerX, fingerY;
-    private int tileX, tileY, sentX, sentY;
+    private int tileX, tileY;
     private final Runnable release = this::releaseKey;
     private final Runnable advance = this::step;
     private final Runnable timeout = this::timeout;
     private final Runnable resample = () -> sample(20);
 
-    TacticalInput(SurfaceView surface, Handler ui, Pad pad) {
+    TacticalInput(SurfaceView surface, Handler ui, Pad pad, FloatingStick.Sink sink) {
         this.surface = surface;
         this.ui = ui;
         this.pad = pad;
-        density = surface.getResources().getDisplayMetrics().density;
+        stick = new FloatingStick(surface.getResources().getDisplayMetrics().density, sink);
     }
 
     private void releaseKey() {
@@ -54,11 +54,9 @@ final class TacticalInput {
     private void step() {
         if (Math.abs(horizontal) >= Math.abs(vertical) && horizontal != 0) {
             press(horizontal > 0 ? RIGHT : LEFT);
-            sentX += Integer.signum(horizontal);
             horizontal -= Integer.signum(horizontal);
         } else if (vertical != 0) {
             press(vertical > 0 ? DOWN : UP);
-            sentY += Integer.signum(vertical);
             vertical -= Integer.signum(vertical);
         }
     }
@@ -79,7 +77,8 @@ final class TacticalInput {
         if (down != null) down.recycle();
         if (up != null) up.recycle();
         down = up = null;
-        moved = ready = tracking = forwarding = false;
+        forwarding = false;
+        stick.reset();
     }
 
     void cancel() {
@@ -130,9 +129,7 @@ final class TacticalInput {
                     ui.postDelayed(resample, 35);
                     return;
                 }
-                ready = true;
                 if (up != null) finish();
-                else if (moved) drag();
             }, ui);
         } catch (IllegalArgumentException unavailable) {
             copying = false;
@@ -154,66 +151,30 @@ final class TacticalInput {
     }
 
     private void timeout() {
-        if (down == null || forwarding) return;
-        if (up != null) {
-            // Never convert a missing frame into an accidental confirm.
-            if (moved && !target.onMap) scroll();
-            forget();
-        } else if (!moved && ready && hit() == TouchTarget.PASS) {
-            forwardDown();
-        }
+        if (up != null) forget();
     }
 
     private int hit() {
         tileX = (int) Math.floor((fingerX - viewport[0]) * TouchTarget.W / viewport[2]);
         tileY = (int) Math.floor((fingerY - viewport[1]) * TouchTarget.H / viewport[3]);
-        return tracking ? target.project(tileX, tileY) : target.tap(tileX, tileY);
-    }
-
-    private void drag() {
-        int action = hit();
-        if (!target.onMap || action == TouchTarget.BLOCK) return;
-        tracking = true;
-        // Replace stale directions as the finger turns. No Circle on release.
-        horizontal = target.dx - sentX;
-        vertical = target.dy - sentY;
-        if (held == 0) {
-            ui.removeCallbacks(advance);
-            step();
-        }
-    }
-
-    private void scroll() {
-        float dx = (fingerX - down.getX()) / density;
-        float dy = (fingerY - down.getY()) / density;
-        float distance = Math.max(Math.abs(dx), Math.abs(dy));
-        if (distance < 16) return;
-        int count = Math.min(6, 1 + (int) ((distance - 16) / 55));
-        if (Math.abs(dx) > Math.abs(dy)) horizontal = dx < 0 ? -count : count;
-        else vertical = dy < 0 ? -count : count;
-        step();
+        return target.tap(tileX, tileY);
     }
 
     private void finish() {
-        if (moved) {
-            drag();
-            if (!tracking && !target.onMap) scroll();
-        } else if (up.getEventTime() - down.getEventTime() < 360) {
-            int result = hit();
-            if (result == TouchTarget.MOVE) {
-                horizontal = target.dx;
-                vertical = target.dy;
-                attempts = 0;
-                confirmTile = target.onMap;
-                if (confirmTile) target.rememberCell();
-                step();
-            } else if (result == TouchTarget.CONFIRM) press(CIRCLE);
-            else if (result == TouchTarget.BACK) press(CROSS);
-            else if (result == TouchTarget.DETAILS) press(TRIANGLE);
-            else if (result == TouchTarget.PASS) {
-                surface.dispatchTouchEvent(down);
-                surface.dispatchTouchEvent(up);
-            }
+        int result = hit();
+        if (result == TouchTarget.MOVE) {
+            horizontal = target.dx;
+            vertical = target.dy;
+            attempts = 0;
+            confirmTile = target.onMap;
+            if (confirmTile) target.rememberCell();
+            step();
+        } else if (result == TouchTarget.CONFIRM) press(CIRCLE);
+        else if (result == TouchTarget.BACK) press(CROSS);
+        else if (result == TouchTarget.DETAILS) press(TRIANGLE);
+        else if (result == TouchTarget.PASS) {
+            surface.dispatchTouchEvent(down);
+            surface.dispatchTouchEvent(up);
         }
         forget();
     }
@@ -227,9 +188,8 @@ final class TacticalInput {
             if (!game || !event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) return false;
             down = MotionEvent.obtain(event);
             this.scale = scale;
-            attempts = sentX = sentY = 0;
-            sample(20);
-            ui.postDelayed(timeout, 200);
+            attempts = 0;
+            stick.begin(fingerX, fingerY);
             return true;
         }
         if (down == null) return false;
@@ -237,19 +197,29 @@ final class TacticalInput {
             cancel();
             return true;
         }
-        if (!forwarding && action == MotionEvent.ACTION_POINTER_DOWN) forwardDown();
+        if (!forwarding && action == MotionEvent.ACTION_POINTER_DOWN) {
+            stick.reset();
+            forwardDown();
+        }
         if (forwarding) {
             surface.dispatchTouchEvent(event);
             if (action == MotionEvent.ACTION_UP) forget();
             return true;
         }
-        moved |= Math.max(Math.abs(fingerX - down.getX()), Math.abs(fingerY - down.getY())) >= density * 12;
-        if (action == MotionEvent.ACTION_UP) {
-            up = MotionEvent.obtain(event);
-            ui.removeCallbacks(timeout);
-            if (ready) finish();
-            else ui.postDelayed(timeout, 190);
-        } else if (moved && ready) drag();
+        if (action == MotionEvent.ACTION_MOVE) {
+            // No frame readback, timers or direction queue in the analog path.
+            stick.move(fingerX, fingerY);
+        } else if (action == MotionEvent.ACTION_UP) {
+            boolean tap = !stick.dragged() && event.getEventTime() - down.getEventTime() < 360;
+            stick.reset();
+            if (!tap) {
+                forget();
+            } else {
+                up = MotionEvent.obtain(event);
+                ui.postDelayed(timeout, 190);
+                sample(20);
+            }
+        }
         return true;
     }
 }

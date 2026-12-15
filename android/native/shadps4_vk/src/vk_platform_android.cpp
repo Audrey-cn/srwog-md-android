@@ -177,7 +177,9 @@ static bool SystemIsAdreno() {
 // 1.1.128 (logcat 2026-12-13 22:27: GPU_Vulkan_Version 1.1.128), and shadPS4
 // asserts on the device version (vk_instance.cpp:192-196). Creates and destroys a
 // throwaway instance with NO extensions to read vkPhysicalDeviceProperties.
-static uint32_t ProbeSystemDeviceApiVersion(GetInstanceProcAddrFn gpa) {
+static int ExtractAdrenoSeries(std::string_view name);
+
+static uint32_t ProbeSystemDeviceApiVersion(GetInstanceProcAddrFn gpa, int& adreno_series) {
     if (!gpa) return 0;
     auto create_fn = reinterpret_cast<PFN_vkCreateInstance>(gpa(VK_NULL_HANDLE, "vkCreateInstance"));
     if (!create_fn) return 0;
@@ -206,6 +208,7 @@ static uint32_t ProbeSystemDeviceApiVersion(GetInstanceProcAddrFn gpa) {
             VkPhysicalDeviceProperties properties{};
             get_properties(devices[0], &properties);
             version = properties.apiVersion;
+            adreno_series = ExtractAdrenoSeries(properties.deviceName);
         }
     }
     if (auto destroy = reinterpret_cast<PFN_vkDestroyInstance>(gpa(instance, "vkDestroyInstance"))) {
@@ -236,19 +239,23 @@ static VulkanLoader LoadVulkanLoader() {
 #if defined(__ANDROID__)
     // D20: decide on the DEVICE apiVersion (loader instance version is not enough —
     // marble reports instance 1.3 / device 1.1.128, logcat 2026-12-13 22:27).
-    const uint32_t device_version = ProbeSystemDeviceApiVersion(system_gpa);
+    int adreno_series = 0;
+    const uint32_t device_version = ProbeSystemDeviceApiVersion(system_gpa, adreno_series);
     LOG_INFO(Render_Vulkan, "D20 probe: system instance {}.{} , device {}.{}",
              VK_VERSION_MAJOR(version), VK_VERSION_MINOR(version),
              VK_VERSION_MAJOR(device_version), VK_VERSION_MINOR(device_version));
     const bool under_1_3 = !system_gpa || device_version < VK_API_VERSION_1_3;
-    if (under_1_3) {
-        const char* force = std::getenv("PS4_USE_TURNIP");
-        const bool forced = force && force[0] == '1';
+    // A recent API version does not guarantee compatible shader linking.
+    const char* force = std::getenv("PS4_USE_TURNIP");
+    const bool forced = force && force[0] == '1';
+    // The 840 system driver at 1.4.295 fails to link the opening battle pipeline.
+    const bool incompatible = adreno_series == 840 && device_version == VK_MAKE_VERSION(1, 4, 295);
+    if (under_1_3 || forced || incompatible) {
         const bool adreno = SystemIsAdreno();
-        want_turnip = forced || adreno;
+        want_turnip = forced || incompatible || adreno;
         if (want_turnip) {
             LOG_INFO(Render_Vulkan,
-                     "D20 track 2 (Turnip): system device Vulkan {}.{} (< 1.3), adreno={}, force={}",
+                     "D20 track 2 (Turnip): system device Vulkan {}.{}, adreno={}, force={}",
                      VK_VERSION_MAJOR(device_version), VK_VERSION_MINOR(device_version), adreno,
                      forced ? "1" : "0");
         } else {
@@ -722,8 +729,13 @@ AndroidGpuTierInfo DetectAndroidGpuTier() {
             info.default_af = info.af_supported ? std::min(8, static_cast<int>(info.max_af)) : 0;
 
             const int adreno_series = ExtractAdrenoSeries(info.device_name);
-            if (adreno_series >= 800 || properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
-                // Flagship tier (e.g. K90 Adreno 840): native 1080p + 8x AF, CAS off by default.
+            if (loader.turnip && adreno_series == 840) {
+                // Avoid the long present stalls observed in battle. User overrides still win.
+                info.tier_name = "TURNIP_840_720P";
+                info.default_scale_h = 720;
+                info.default_cas = 0.0f;
+            } else if (adreno_series >= 800 || properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+                // Other flagship devices retain the native scene setting.
                 info.tier_name = "FLAGSHIP_1080P";
                 info.default_scale_h = 1080;
                 info.default_cas = 0.0f;

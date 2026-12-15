@@ -70,6 +70,7 @@ public class MainActivity extends SDLActivity {
 
     // M2a: pad bridge (android_entry.c -> ps4_pad_map.h bits).
     private static native void nativePulseButton(int mask);
+    private static native void nativeSetLeftStick(int x, int y);
     private static native void nativeSetButton(int mask, boolean down);
     // M3: live display scale -> Ps4RtGraphics::DisplayScaleMode (ps4rt_display_scale.h).
     private static native void nativeSetDisplayScale(int scale);
@@ -123,14 +124,14 @@ public class MainActivity extends SDLActivity {
     private static final String KEY_DISPLAY_SCALE = "display_scale_mode";
 
     private static final int GESTURE_TAP     = 1 << 0; // 單指點選確認
-    private static final int GESTURE_DRAG    = 1 << 1; // 拖劃移標・雙指縮放
+    private static final int GESTURE_DRAG    = 1 << 1; // 按住拖曳搖桿
     private static final int GESTURE_BACK    = 1 << 2; // 左緣滑動返回
     private static final int GESTURE_RADIAL  = 1 << 3; // 右緣指令盤
     private static final int GESTURE_ALL     = 0x0F;
 
     private static final String[] GUIDE_ITEMS = {
             "單指點選確認",
-            "拖劃移標・雙指縮放",
+            "按住拖曳搖桿",
             "左緣滑動返回",
             "右緣指令盤"
     };
@@ -168,7 +169,6 @@ public class MainActivity extends SDLActivity {
     // Gesture tracking for Tier 2 graduation & Tier 3 tactile feedback.
     private boolean trackGameplayTouch = false;
     private float touchDownX, touchDownY;
-    private float lastHapticX, lastHapticY;
     private long touchDownMs = 0;
     private boolean touchMoved = false;
     private boolean touchMulti = false;
@@ -254,7 +254,8 @@ public class MainActivity extends SDLActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyFullscreenImmersive();
         attachSurfaceGate();
-        if (mSurface != null) tacticalInput = new TacticalInput(mSurface, mainHandler, MainActivity::nativeSetButton);
+        if (mSurface != null) tacticalInput = new TacticalInput(mSurface, mainHandler, MainActivity::nativeSetButton,
+                MainActivity::nativeSetLeftStick);
 
         beaconSeen = guidePrefs.getBoolean(KEY_BEACON_SEEN, false);
         learnedMask = guidePrefs.getInt(KEY_LEARNED_MASK, 0) & GESTURE_ALL;
@@ -2013,8 +2014,6 @@ public class MainActivity extends SDLActivity {
                     if (trackGameplayTouch) {
                         touchDownX = ev.getX();
                         touchDownY = ev.getY();
-                        lastHapticX = touchDownX;
-                        lastHapticY = touchDownY;
                         touchDownMs = ev.getEventTime();
                         touchMoved = false;
                         touchMulti = false;
@@ -2029,18 +2028,9 @@ public class MainActivity extends SDLActivity {
                     if (trackGameplayTouch) {
                         float dx = ev.getX() - touchDownX;
                         float dy = ev.getY() - touchDownY;
-                        if (!touchMoved && Math.hypot(dx, dy) > dp(24)) {
+                        if (!touchMoved && Math.hypot(dx, dy) > dp(8)) {
                             touchMoved = true;
                             markGestureLearned(GESTURE_DRAG);
-                        }
-                        // Calibrated 48dp grid-step CLOCK_TICK haptic matching window_android.cpp.
-                        if (ev.getPointerCount() == 1
-                                && Math.hypot(ev.getX() - lastHapticX, ev.getY() - lastHapticY) >= dp(48)) {
-                            lastHapticX = ev.getX();
-                            lastHapticY = ev.getY();
-                            if (overlayRoot != null) {
-                                overlayRoot.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                            }
                         }
                     }
                     break;

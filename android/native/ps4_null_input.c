@@ -1,13 +1,5 @@
-/*
- * M0 null input backend (libScePad + libSceKeyboard) for Android.
- *
- * The macOS implementations are Objective-C over GameController/AppKit (ps4_pad.m,
- * ps4_keyboard.m). M0 provides the same guest ABI with a neutral, always-connected pad so the
- * game's pad discovery and reads succeed without input. Touch/motion stay zero.
- *
- * M1: replace with SDL gamepad state (SDL_GetGamepadState) and SDL keyboard events, keeping
- * these shim names and the scePad* semantics.
- */
+/* Android ScePad backend. The UI publishes a complete X/Y pair in one store
+ * so the guest cannot see a mix of axes from two different touch events. */
 #include "ps4_pad.h"
 #include "ps4_keyboard.h"
 #include <pthread.h>
@@ -18,6 +10,12 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+
+static _Atomic uint32_t g_left_stick = 0x8080;
+
+void ps4_android_input_set_left_stick(uint8_t x, uint8_t y) {
+    atomic_store_explicit(&g_left_stick, (uint32_t)x | ((uint32_t)y << 8), memory_order_relaxed);
+}
 
 static _Atomic uint32_t g_live_buttons = 0;
 /* Per-button expiration preserves overlaps without extending other buttons.
@@ -156,7 +154,9 @@ int32_t scePadReadState(int32_t handle, OrbisPadData *data) {
         __android_log_print(ANDROID_LOG_INFO, "M1C_INPUT", "scePadReadState delivered buttons=0x%x", buttons);
     }
     data->buttons = buttons;
-    data->leftStick.x = data->leftStick.y = 0x80;
+    const uint32_t axes = atomic_load_explicit(&g_left_stick, memory_order_relaxed);
+    data->leftStick.x = (uint8_t)axes;
+    data->leftStick.y = (uint8_t)(axes >> 8);
     data->rightStick.x = data->rightStick.y = 0x80;
     data->connected = 1;
     data->count = 1;
