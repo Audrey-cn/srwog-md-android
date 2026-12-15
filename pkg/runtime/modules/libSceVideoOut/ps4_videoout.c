@@ -1,4 +1,5 @@
 #include "ps4_videoout.h"
+#include "ps4_video_event.h"
 #include "ps4_metal_screen.h"
 #include "ps4_vblank_clock.h"
 #include "ps4_kernel_sys.h"
@@ -104,6 +105,7 @@ static void *vblank_thread_func(void *arg) {
     while (g_vblank_thread_running) {
         ps4_vblank_wait_until_ns(ps4_vblank_tick_ns(epoch, tick + 1));
         const uint64_t now_tick = ps4_vblank_ticks_at(epoch, ps4_vblank_now_ns());
+        if (now_tick <= tick) continue;
         const uint64_t elapsed = now_tick - tick;
         tick = now_tick;
 
@@ -119,9 +121,8 @@ static void *vblank_thread_func(void *arg) {
 
             pthread_cond_broadcast(&vh->vblankCond);
 
-            uint64_t vblank_time_12b = vh->vblankStatus.tsc & 0xfffULL;
-            uint64_t vblank_counter_4b = (uint64_t)(vh->vblankStatus.count & 0xfULL);
-            uint64_t vblank_event_data = vblank_time_12b | (vblank_counter_4b << 12) | ((uint64_t)vh->vblankStatus.count << 16);
+            const uint64_t vblank_event_data =
+                ps4_video_event_pack(vh->vblankStatus.count, vh->vblankStatus.tsc, elapsed);
 
             for (int q = 0; q < vh->vblankQueueCount; q++) {
                 if (vh->vblankQueues[q] > 0) {
@@ -436,10 +437,7 @@ static void finish_flip(const PendingFlip *pf) {
         __atomic_store_n(&vh->prevIndex, pf->bufferIndex, __ATOMIC_RELAXED);
         // a command processor waiting for that label continues now, not at its next poll
         if (released && ps4_gnm_metal_flip_label_released) ps4_gnm_metal_flip_label_released();
-        // Event data: low 12 bits of the timestamp, 4-bit flip counter, flip argument above.
-        uint64_t time_12b = vh->flipStatus.stime & 0xfffULL;
-        uint64_t counter_4b = (uint64_t)(vh->flipStatus.num & 0xfULL);
-        uint64_t event_data = time_12b | (counter_4b << 12) | ((uint64_t)pf->flipArg << 16);
+        const uint64_t event_data = ps4_video_event_pack(pf->flipArg, vh->flipStatus.stime, 1);
         for (int q = 0; q < vh->flipQueueCount; q++) {
             if (vh->flipQueues[q] > 0) {
                 ps4_equeue_trigger_event(vh->flipQueues[q], VIDEO_OUT_EVENT_FLIP, ORBIS_KERNEL_EVFILT_VIDEO_OUT,
@@ -1010,7 +1008,7 @@ int32_t sceVideoOutGetDeviceCapabilityInfo(int32_t handle, SceVideoOutDeviceCapa
 
 int32_t sceVideoOutGetEventCount(const OrbisKernelEvent *ev) {
     if (!ev || ev->filter != ORBIS_KERNEL_EVFILT_VIDEO_OUT) return -EINVAL;
-    return (int32_t)((ev->data >> 12) & 0xf);
+    return (int32_t)ps4_video_event_count(ev->data);
 }
 
 int32_t sceVideoOutGetEventId(const OrbisKernelEvent *ev) {
