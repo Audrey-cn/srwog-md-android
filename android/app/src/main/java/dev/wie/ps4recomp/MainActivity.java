@@ -21,6 +21,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
@@ -102,6 +104,8 @@ public class MainActivity extends SDLActivity {
     private static final int SCALE_STRETCH  = 0;
     private static final int SCALE_SMART    = 1;
     private static final int SCALE_FIT_16X9 = 2;
+    private static final String SCALE_ENV = "PS4RT_DISPLAY_SCALE";
+    private static final String[] SCALE_KEYS = {"stretch", "smart", "fit16x9"};
 
     // Banpresto aged steel & violet-indigo HUD palette.
     private static final int STEEL_ICE   = 0xff9ec8ff;
@@ -236,18 +240,22 @@ public class MainActivity extends SDLActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        guidePrefs = getSharedPreferences(PREFS_GUIDE, MODE_PRIVATE);
+        String initialScale = System.getenv(SCALE_ENV);
+        int fallback = SCALE_KEYS[SCALE_FIT_16X9].equals(initialScale) ? SCALE_FIT_16X9
+                : SCALE_KEYS[SCALE_SMART].equals(initialScale) ? SCALE_SMART : SCALE_STRETCH;
+        displayScaleMode = Math.max(SCALE_STRETCH, Math.min(SCALE_FIT_16X9,
+                guidePrefs.getInt(KEY_DISPLAY_SCALE, fallback)));
+        publishWindowScale();
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyFullscreenImmersive();
         attachSurfaceGate();
 
-        guidePrefs = getSharedPreferences(PREFS_GUIDE, MODE_PRIVATE);
         beaconSeen = guidePrefs.getBoolean(KEY_BEACON_SEEN, false);
         learnedMask = guidePrefs.getInt(KEY_LEARNED_MASK, 0) & GESTURE_ALL;
         speedMode = Math.max(SPEED_MODE_1X, Math.min(SPEED_MODE_2X, guidePrefs.getInt(KEY_SPEED_MODE, SPEED_MODE_1X)));
         autoSkipBattle = guidePrefs.getBoolean(KEY_AUTO_SKIP, false);
-        displayScaleMode = Math.max(SCALE_STRETCH, Math.min(SCALE_FIT_16X9,
-                guidePrefs.getInt(KEY_DISPLAY_SCALE, SCALE_STRETCH)));
 
         loadAgedMechaSprites();
         buildNativeOverlay();
@@ -407,8 +415,7 @@ public class MainActivity extends SDLActivity {
         overlayRoot.addView(beaconPulseView, pulseLp);
 
         // Layer 2: 0px FLUSH-DOCKED Banpresto aged steel side-hatch (mecha_edge_anchor.png).
-        // Uses Android View.setSystemGestureExclusionRects on this exact 76dp vertical strip so
-        // it sits flush against the physical display bezel without Android edge-back stealing it.
+        // Exclude exactly the current touch bounds from system Back, including after a scene change.
         handleZone = new FrameLayout(this);
         handleZone.setClickable(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -448,7 +455,8 @@ public class MainActivity extends SDLActivity {
                         }
                         return true;
                     case MotionEvent.ACTION_MOVE:
-                        if (!dragging && (downX - ev.getRawX()) > dp(18)) {
+                        int pull = currentSceneState == SCENE_HIDDEN ? 18 : 12;
+                        if (!dragging && (downX - ev.getRawX()) > dp(pull)) {
                             // Even in SCENE_HIDDEN (movies/title), an intentional inward edge pull
                             // still opens the radial command wheel (e.g. Skip / Exit).
                             dragging = true;
@@ -474,11 +482,7 @@ public class MainActivity extends SDLActivity {
                 }
             }
         });
-        FrameLayout.LayoutParams handleLp = new FrameLayout.LayoutParams(dp(52), dp(76),
-                Gravity.END | Gravity.CENTER_VERTICAL);
-        handleLp.rightMargin = 0; // 0px flush-docked to right screen bezel
-        handleLp.topMargin = dp(24);
-        overlayRoot.addView(handleZone, handleLp);
+        overlayRoot.addView(handleZone, handleLayout(currentSceneState));
 
         // Layer 3: Tier 1 first-launch Banpresto callout banner (deferred until SCENE_GAMEPLAY_MAP).
         beaconBanner = new TextView(this);
@@ -544,7 +548,20 @@ public class MainActivity extends SDLActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+    private FrameLayout.LayoutParams handleLayout(int scene) {
+        // Enlarge the invisible target, keeping the artwork and its center fixed.
+        boolean gameplay = scene != SCENE_HIDDEN;
+        FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(
+                dp(gameplay ? 72 : 52), dp(gameplay ? 128 : 76),
+                Gravity.END | Gravity.CENTER_VERTICAL);
+        layout.topMargin = dp(24);
+        return layout;
+    }
+
     private void onSceneStateChanged(int nextState) {
+        if ((nextState == SCENE_HIDDEN) != (currentSceneState == SCENE_HIDDEN)) {
+            handleZone.setLayoutParams(handleLayout(nextState));
+        }
         currentSceneState = nextState;
         mainHandler.removeCallbacks(anchorIdleRecessTask);
         if (nextState == SCENE_GAMEPLAY_MAP) {
@@ -770,8 +787,19 @@ public class MainActivity extends SDLActivity {
         }
     }
 
+    // The native window reads this after the initial JNI call and otherwise resets
+    // the presenter to Stretch. Keep it in sync for subsequent window creation too.
+    private void publishWindowScale() {
+        try {
+            Os.setenv(SCALE_ENV, SCALE_KEYS[displayScaleMode], true);
+        } catch (ErrnoException e) {
+            android.util.Log.w("PS4RecompAndroid", "Cannot set initial window scale", e);
+        }
+    }
+
     private void cycleDisplayScale() {
-        displayScaleMode = (displayScaleMode + 1) % 3;
+        displayScaleMode = (displayScaleMode + 1) % SCALE_KEYS.length;
+        publishWindowScale();
         if (guidePrefs != null) {
             guidePrefs.edit().putInt(KEY_DISPLAY_SCALE, displayScaleMode).apply();
         }
