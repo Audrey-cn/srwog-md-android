@@ -338,6 +338,8 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(PipelineSelection& se
     return info;
 }
 
+extern "C" int ps4_vk_is_turnip_active();
+
 namespace {
 struct AndroidDiskHeader {
     u32 magic;
@@ -345,6 +347,8 @@ struct AndroidDiskHeader {
     u32 vendor_id;
     u32 device_id;
     u32 driver_version;
+    u32 driver_id;
+    u32 is_turnip;
     u8 uuid[VK_UUID_SIZE];
     u64 data_size;
     u64 data_xxh3;
@@ -405,10 +409,12 @@ void SaveDiskPipelineCacheLocked(const Instance& instance, vk::PipelineCache cac
 
     AndroidDiskHeader hdr{};
     hdr.magic = 0x43504B56u;
-    hdr.version = 1u;
+    hdr.version = 2u;
     hdr.vendor_id = instance.GetVendorID();
     hdr.device_id = instance.GetDeviceID();
     hdr.driver_version = instance.GetDriverVersion();
+    hdr.driver_id = static_cast<u32>(instance.GetDriverID());
+    hdr.is_turnip = static_cast<u32>(ps4_vk_is_turnip_active());
     const auto uuid = instance.GetPipelineCacheUUID();
     std::memcpy(hdr.uuid, uuid.data(), VK_UUID_SIZE);
     hdr.data_size = static_cast<u64>(data.size());
@@ -544,17 +550,21 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
             return {};
         }
         const auto expected_uuid = instance.GetPipelineCacheUUID();
-        if (hdr.magic != 0x43504B56u || hdr.version != 1u ||
+        const u32 expected_driver_id = static_cast<u32>(instance.GetDriverID());
+        const u32 expected_turnip = static_cast<u32>(ps4_vk_is_turnip_active());
+        if (hdr.magic != 0x43504B56u || hdr.version != 2u ||
             hdr.vendor_id != instance.GetVendorID() || hdr.device_id != instance.GetDeviceID() ||
             hdr.driver_version != instance.GetDriverVersion() ||
+            hdr.driver_id != expected_driver_id || hdr.is_turnip != expected_turnip ||
             std::memcmp(hdr.uuid, expected_uuid.data(), VK_UUID_SIZE) != 0 ||
             hdr.data_size == 0 ||
             static_cast<u64>(file_size) != sizeof(AndroidDiskHeader) + hdr.data_size) {
             LOG_WARNING(Render_Vulkan,
                         "VkPipelineCache INVALIDATED (mismatch vendor=0x{:x}/0x{:x} "
-                        "device=0x{:x}/0x{:x} driver=0x{:x}/0x{:x}) -> rebuilding",
+                        "device=0x{:x}/0x{:x} driver=0x{:x}/0x{:x} id={}/{} turnip={}/{}) -> rebuilding",
                         hdr.vendor_id, instance.GetVendorID(), hdr.device_id,
-                        instance.GetDeviceID(), hdr.driver_version, instance.GetDriverVersion());
+                        instance.GetDeviceID(), hdr.driver_version, instance.GetDriverVersion(),
+                        hdr.driver_id, expected_driver_id, hdr.is_turnip, expected_turnip);
             return {};
         }
         std::vector<u8> payload(static_cast<size_t>(hdr.data_size));
