@@ -1,6 +1,7 @@
 /* Android ScePad backend. The UI publishes a complete X/Y pair in one store
  * so the guest cannot see a mix of axes from two different touch events. */
 #include "ps4_pad.h"
+#include "ps4_pad_map.h"
 #include "ps4_keyboard.h"
 #include <pthread.h>
 
@@ -23,6 +24,26 @@ static _Atomic uint32_t g_live_buttons = 0;
    Serialize update and snapshot as one operation over the whole pulse mask. */
 static pthread_mutex_t g_pulse_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_pulse_deadlines[32];
+// One coherent snapshot for both sticks, triggers, hats and held keys.
+static ps4_pad_mapped g_gamepad = {.lx = 128, .ly = 128, .rx = 128, .ry = 128};
+
+void ps4_android_input_set_gamepad(uint32_t buttons, float lx, float ly, float rx,
+                                   float ry, float l2, float r2) {
+    // Android Y increases downwards, the shared mapper accepts Y-up.
+    const ps4_pad_gc_input input = {
+        .lx = lx, .ly = -ly, .rx = rx, .ry = -ry, .l2 = l2, .r2 = r2,
+        .l2_pressed = (buttons & ORBIS_PAD_BUTTON_L2) != 0,
+        .r2_pressed = (buttons & ORBIS_PAD_BUTTON_R2) != 0,
+    };
+    ps4_pad_cal cal = {0};
+    ps4_pad_mapped mapped;
+    ps4_pad_map(PS4_PAD_KIND_GENERIC, PS4_PAD_LAYOUT_POSITION, &input, &cal, &mapped);
+    mapped.buttons |= buttons;
+    pthread_mutex_lock(&g_pulse_mu);
+    g_gamepad = mapped;
+    pthread_mutex_unlock(&g_pulse_mu);
+}
+
 // TacticalInput owns one pressed key at a time, independent of the wheel.
 static uint32_t g_touch_button;
 static uint64_t g_touch_until;
@@ -144,7 +165,8 @@ int32_t scePadReadState(int32_t handle, OrbisPadData *data) {
     memset(data, 0, sizeof(*data));
     pthread_mutex_lock(&g_pulse_mu);
     const uint64_t now = pad_now_us();
-    const uint32_t held = atomic_load_explicit(&g_live_buttons, memory_order_relaxed);
+    const ps4_pad_mapped pad = g_gamepad;
+    const uint32_t held = pad.buttons | atomic_load_explicit(&g_live_buttons, memory_order_relaxed);
     uint32_t buttons = held;
     if (now < g_touch_until) buttons |= g_touch_button;
     for (unsigned bit = 0; bit < 32; ++bit) {
@@ -180,9 +202,11 @@ int32_t scePadReadState(int32_t handle, OrbisPadData *data) {
     }
     data->buttons = buttons;
     const uint32_t axes = atomic_load_explicit(&g_left_stick, memory_order_relaxed);
-    data->leftStick.x = (uint8_t)axes;
-    data->leftStick.y = (uint8_t)(axes >> 8);
-    data->rightStick.x = data->rightStick.y = 0x80;
+    data->leftStick = axes == 0x8080 ? (stick){pad.lx, pad.ly}
+                                    : (stick){(uint8_t)axes, (uint8_t)(axes >> 8)};
+    data->rightStick = (stick){pad.rx, pad.ry};
+    data->analogButtons.l2 = pad.l2 ? pad.l2 : (buttons & ORBIS_PAD_BUTTON_L2 ? 255 : 0);
+    data->analogButtons.r2 = pad.r2 ? pad.r2 : (buttons & ORBIS_PAD_BUTTON_R2 ? 255 : 0);
     data->connected = 1;
     data->count = 1;
     data->timestamp = now;

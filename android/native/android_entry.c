@@ -316,6 +316,16 @@ JNIEXPORT void JNICALL Java_dev_wie_ps4recomp_MainActivity_nativeMarkSurfaceStal
 extern void ps4_android_input_pulse_buttons(uint32_t mask, uint32_t duration_ms);
 extern void ps4_android_input_set_touch_buttons(uint32_t mask, int down);
 
+extern void ps4_android_input_set_gamepad(uint32_t buttons, float lx, float ly, float rx,
+                                          float ry, float l2, float r2);
+
+JNIEXPORT void JNICALL Java_dev_wie_ps4recomp_MainActivity_nativeSetGamepad(
+    JNIEnv *env, jclass clazz, jint buttons, jfloat lx, jfloat ly, jfloat rx, jfloat ry,
+    jfloat l2, jfloat r2) {
+    (void)env; (void)clazz;
+    ps4_android_input_set_gamepad((uint32_t)buttons, lx, ly, rx, ry, l2, r2);
+}
+
 extern void ps4_android_input_set_left_stick(uint8_t x, uint8_t y);
 
 JNIEXPORT void JNICALL Java_dev_wie_ps4recomp_MainActivity_nativeSetLeftStick(

@@ -44,7 +44,6 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
 import java.util.Collections;
-import android.util.SparseIntArray;
 
 import org.libsdl.app.SDLActivity;
 
@@ -70,6 +69,9 @@ public class MainActivity extends SDLActivity {
 
     // M2a: pad bridge (android_entry.c -> ps4_pad_map.h bits).
     private static native void nativePulseButton(int mask);
+    private AndroidGamepad controller;
+    private static native void nativeSetGamepad(int buttons, float lx, float ly, float rx, float ry,
+                                                float l2, float r2);
     private static native void nativeSetLeftStick(int x, int y);
     private static native void nativeSetButton(int mask, boolean down);
     // M3: live display scale -> Ps4RtGraphics::DisplayScaleMode (ps4rt_display_scale.h).
@@ -257,6 +259,9 @@ public class MainActivity extends SDLActivity {
         if (mSurface != null) tacticalInput = new TacticalInput(mSurface, mainHandler, MainActivity::nativeSetButton,
                 MainActivity::nativeSetLeftStick);
 
+        controller = new AndroidGamepad(getSystemService(android.hardware.input.InputManager.class),
+                mainHandler, MainActivity::nativeSetGamepad,
+                () -> setOverlayHidden(true), () -> setOverlayHidden(false));
         beaconSeen = guidePrefs.getBoolean(KEY_BEACON_SEEN, false);
         learnedMask = guidePrefs.getInt(KEY_LEARNED_MASK, 0) & GESTURE_ALL;
         // Speed belongs to this session. Never restore a previous fast-forward mode.
@@ -283,6 +288,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     public void onPause() {
+        if (controller != null) controller.clear();
         cancelTacticalInput();
         // A pending back press and auto-skip input belong to this foreground session.
         lastBackPressedAt = -1;
@@ -306,6 +312,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     public void onDestroy() {
+        if (controller != null) controller.close();
         cancelTacticalInput();
         mainHandler.removeCallbacksAndMessages(null);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
@@ -322,6 +329,7 @@ public class MainActivity extends SDLActivity {
         if (hasFocus) {
             applyFullscreenImmersive();
         } else {
+            if (controller != null) controller.clear();
             cancelTacticalInput();
             trackGameplayTouch = false;
             if (radialView != null) radialView.cancelWheelGesture();
@@ -2065,54 +2073,19 @@ public class MainActivity extends SDLActivity {
     // Intercept KEYCODE_BACK before SDLActivity consumes it so edge-back always maps to Cancel.
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (controller != null && controller.key(event)) return true;
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 handleSystemBack();
             }
             return true;
         }
-        int src = event.getSource();
-        int keyCode = event.getKeyCode();
-        boolean isPadKey = KeyEvent.isGamepadButton(keyCode)
-                || (keyCode >= KeyEvent.KEYCODE_DPAD_UP && keyCode <= KeyEvent.KEYCODE_DPAD_CENTER);
-        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && isPadKey
-                && ((src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-                    || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)) {
-            setOverlayHidden(true);
-        }
         return super.dispatchKeyEvent(event);
     }
 
-    private static final int[] TAKEOVER_AXES = {
-            MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ,
-            MotionEvent.AXIS_RX, MotionEvent.AXIS_RY, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y
-    };
-    private final SparseIntArray padAxesBeyondDeadzone = new SparseIntArray();
-
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        int source = event.getSource();
-        if (event.getActionMasked() == MotionEvent.ACTION_MOVE
-                && (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
-            InputDevice device = event.getDevice();
-            int id = event.getDeviceId();
-            int previous = padAxesBeyondDeadzone.get(id);
-            int active = 0;
-            for (int i = 0; i < TAKEOVER_AXES.length; i++) {
-                int axis = TAKEOVER_AXES[i];
-                InputDevice.MotionRange range = device == null ? null : device.getMotionRange(axis, source);
-                if (range == null || range.getMin() >= 0 || range.getMax() <= 0) continue;
-                int bit = 1 << i;
-                float deadzone = Math.max(0.20f, range.getFlat());
-                float value = Math.abs(event.getAxisValue(axis));
-                if (value > (((previous & bit) != 0) ? deadzone * 0.75f : deadzone)) active |= bit;
-            }
-            if (active == 0) padAxesBeyondDeadzone.delete(id);
-            else padAxesBeyondDeadzone.put(id, active);
-            // Held stick/noise after a touch handoff is not a new action. Directional channels
-            // re-arm independently after returning through their deadzone.
-            if ((active & ~previous) != 0) setOverlayHidden(true);
-        }
+        if (controller != null && controller.motion(event)) return true;
         return super.dispatchGenericMotionEvent(event);
     }
 

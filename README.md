@@ -33,6 +33,7 @@
 
 | 操作 | 用法 |
 |---|---|
+| 标准手柄 | 使用 Android 原生手柄模式。按实体位置映射，下 A＝×、右 B＝○、左 X＝□、上 Y＝△。Start 对应 OPTIONS，Select 对应触摸板按下。支持十字键、双摇杆、L1/R1、模拟 L2/R2 和 L3/R3。触屏可随时接管。 |
 | 地图与摇杆 | 点机体或地格可移动光标并确认。按住画面任意位置设定隐形左摇杆中心，拖动控制方向，回到中心或松手停止。拖动后松手不会确认。 |
 | 菜单与武器 | 点另一行移动高亮，再点高亮行相当于按 ○。武器名称和数值区都能点。反击时从「行动设定」进入「变更武器」。灰色项目可查看，能否使用由游戏判定。 |
 | 轮盘与整备 | 从画面右侧向内滑动，触发区已向内扩展。上下滑动轮盘可找到「整備操作」，用于切换机体、加减、返回和确认。「跳過演出」向游戏发送 R1＋OPTIONS，支持跳过的剧情才会响应。 |
@@ -48,6 +49,7 @@ Vulkan 対応の Android 8.0 以上の ARM64 端末が対象です。ご自身�
 
 | 項目 | 操作方法 |
 |---|---|
+| ゲームパッド | Android 標準のゲームパッドモードを使います。下の A は ×、右の B は ○、左の X は □、上の Y は △ です。Start は OPTIONS、Select はタッチパッドの押し込みに対応します。方向キー、左右スティック、L1/R1、アナログ L2/R2、L3/R3 が使えます。画面に触れるとタッチ操作に戻ります。 |
 | マップとスティック | 機体やマスをタップすると、カーソルが移動して決定します。画面に触れた位置が見えない左スティックの中心です。ドラッグで移動し、中心に戻すか指を離すと止まります。ドラッグ後に指を離しても決定されません。 |
 | メニューと武器 | 別の行をタップして選択し、選択中の行をタップすると ○ で決定します。武器名と数値のどちらもタップできます。反撃時は「行動設定」から「武器変更」を選びます。グレーの武器も詳細を確認できますが、使用条件はゲームに従います。 |
 | コマンドホイール | 画面右側から内側へスワイプします。端から少し離れた場所でも開けます。ホイールを上下に動かして「整備操作」を開くと、機体切替、増減、戻る、決定が使えます。「跳過演出」は R1＋OPTIONS を送り、スキップ可能なイベントを進めます。 |
@@ -63,6 +65,7 @@ Vulkan을 지원하는 Android 8.0 이상 ARM64 기기가 필요합니다. 정�
 
 | 항목 | 조작법 |
 |---|---|
+| 게임패드 | Android 표준 게임패드 모드를 사용하세요. 아래 A는 ×, 오른쪽 B는 ○, 왼쪽 X는 □, 위 Y는 △입니다. Start는 OPTIONS, Select는 터치패드 클릭에 해당합니다. 방향키, 양쪽 스틱, L1/R1, 아날로그 L2/R2, L3/R3을 지원합니다. 화면을 터치하면 터치 조작으로 돌아갑니다. |
 | 지도와 스틱 | 기체나 칸을 탭하면 커서가 이동하고 선택이 확정됩니다. 화면에 처음 손가락을 댄 곳이 보이지 않는 왼쪽 스틱의 중심입니다. 드래그하면 이동하고, 중심으로 돌아오거나 손을 떼면 멈춥니다. 드래그 후 손을 떼도 선택이 확정되지 않습니다. |
 | 메뉴와 무기 | 다른 행을 탭하면 강조 표시가 이동합니다. 강조된 행을 다시 탭하면 ○ 버튼처럼 확정됩니다. 무기 이름과 수치 영역 모두 탭할 수 있습니다. 반격할 때는 행동 설정에서 무기 변경을 선택하세요. 회색 항목도 살펴볼 수 있으며 사용 가능 여부는 게임에서 결정합니다. |
 | 커맨드 휠 | 화면 오른쪽에서 안쪽으로 스와이프하세요. 가장자리에서 조금 떨어진 곳에서도 열립니다. 휠을 위아래로 밀어 ‘整備操作’를 열면 기체 전환, 수치 조절, 뒤로 가기, 확인 버튼이 나타납니다. ‘跳過演出’은 R1＋OPTIONS를 입력해 건너뛸 수 있는 이벤트를 넘깁니다. |
@@ -78,6 +81,7 @@ Use a Vulkan-capable ARM64 device running Android 8.0 or later. Supply your own 
 
 | Control | How to use it |
 |---|---|
+| Standard gamepad | Use Android gamepad mode. Buttons follow physical positions. Bottom A = ×, right B = ○, left X = □, top Y = △. Start maps to OPTIONS and Select to the touchpad click. The D-pad, both sticks, L1/R1, analog L2/R2 and L3/R3 are supported. Touch the screen to return to touch controls. |
 | Map and left stick | Tap a unit or tile to move the cursor and confirm. Touch anywhere on the game surface to set the center of an invisible analog stick. Drag to steer. Return to center or lift to stop. Lifting after a drag never confirms. |
 | Menus and weapons | Tap a different row to highlight it. Tap the highlighted row to confirm with ○. Both the name and stats are tap targets. For a counterattack, open Action Settings and choose Change Weapon. You can inspect grey entries. The game determines which ones are available. |
 | Command wheel | Swipe inward from the right side. The wider activation area lets you start away from the system gesture edge. Scroll the wheel to **整備操作** for unit switching, plus/minus, back and confirm. **跳過演出** sends R1 + OPTIONS for events that allow skipping. |
