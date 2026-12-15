@@ -25,6 +25,16 @@
 
 ---
 
+## Real-Device Showcase (`Android ARM64 · M6.1`)
+
+| Pilot Cut-In (`60 FPS · Hardware HEVC`) | Lunar Tactical Grid (`AOT Direct Touch`) |
+| :---: | :---: |
+| <img src="docs/showcase/01_cutin_720p_hevc.webp" alt="Pilot cut-in running smoothly on Android ARM64" width="100%" /> | <img src="docs/showcase/02_tactical_map_clean.webp" alt="Clean lunar tactical map with zero D-pad clutter" width="100%" /> |
+| **Original M6.1 Command Wheel (Tactical Map)** | **Unified Intermission Rotary & Smart Scale** |
+| <img src="docs/showcase/03_rotary_wheel_map.webp" alt="7-wing cold-blue steel rotary wheel on tactical map" width="100%" /> | <img src="docs/showcase/04_intermission_unified_rotary.webp" alt="Unified rotary wheel in intermission menu" width="100%" /> |
+
+---
+
 <a id="zh-cn"></a>
 
 ## 简体中文 · 新功能与操作
@@ -113,16 +123,6 @@ Use a Vulkan-capable ARM64 device running Android 8.0 or later. Supply your own 
 
 ---
 
-## Real-Device Showcase (`Android ARM64 · M6.1`)
-
-| Pilot Cut-In (`60 FPS · Hardware HEVC`) | Lunar Tactical Grid (`AOT Direct Touch`) |
-| :---: | :---: |
-| <img src="docs/showcase/01_cutin_720p_hevc.webp" alt="Pilot cut-in running smoothly on Android ARM64" width="100%" /> | <img src="docs/showcase/02_tactical_map_clean.webp" alt="Clean lunar tactical map with zero D-pad clutter" width="100%" /> |
-| **Original M6.1 Command Wheel (Tactical Map)** | **Unified Intermission Rotary & Smart Scale** |
-| <img src="docs/showcase/03_rotary_wheel_map.webp" alt="7-wing cold-blue steel rotary wheel on tactical map" width="100%" /> | <img src="docs/showcase/04_intermission_unified_rotary.webp" alt="Unified rotary wheel in intermission menu" width="100%" /> |
-
----
-
 ## Highlights & Engineering Achievements
 
 - **Ahead-of-Time (AOT) Native ARM64 Execution**: Statically translates PS4 x86-64 binaries via `PS4Recomp` into native ARM64 C/C++ (`libmain.so`), avoiding dynamic JIT overhead on mobile CPUs.
@@ -195,6 +195,7 @@ Replace `<applicationId>` with the installed package name (for example, `dev.wie
 ## Credits & License
 
 - **Android ARM64 Port, Direct Touch UX & M6.1 Hardening**: **[Audrey-cn](https://github.com/Audrey-cn)**
+- **Gamepad, Interactive Save Picker, Invisible Stick & Adreno 840 Async Presentation (PR #4)**: **[TrombeCryB](https://github.com/TrombeCryB)**
 - **Upstream Foundations**: Built on [PS4Recomp](https://github.com/wie-project/PS4Recomp) (`wie-project`), with components and inspiration from `shadPS4`, `SDL3`, `Mesa Turnip`, and `OpenOrbis`.
 - **License**: Source code is licensed under [GPL-2.0](LICENSE) (plus respective third-party notices). This license covers **code only** and does not grant rights to any commercial game assets or trademarks.
 
