@@ -31,6 +31,9 @@
 #define VIDEODEC_ERROR_AU_POINTER        ((int32_t)0x80C1000A)
 #define VIDEODEC_ERROR_AU_SIZE           ((int32_t)0x80C1000B)
 #define VIDEODEC_ERROR_FRAME_BUFFER_SIZE ((int32_t)0x80C10008)
+// Explicit HEVC codec identifier also recognized by libSceVideodec2.
+#define VIDEODEC_CODEC_HEVC 974921u
+#define VIDEODEC_HEVC_PARAM_LIMIT (64u * 1024u)
 
 typedef struct VideodecConfigInfo {
     uint64_t thisSize;
@@ -130,13 +133,18 @@ static void videodec_mark_no_picture(GuestContext *ctx, uint64_t pic_info) {
     if (pic_info) ((VideodecPictureInfo *)(ctx->mem_base + pic_info))->isValid = 0;
 }
 
+typedef struct VdecParam {
+    uint8_t *data;
+    size_t size;
+} VdecParam;
+
 typedef struct Vdec {
     uint32_t magic;
     H264VtDecoder *core;
     uint32_t ordinal; // the decoder's number in the process, from 1
     bool trace;       // PS4_VIDEODEC_LOG=1 when the decoder was created
-    bool codec_checked;
     bool is_hevc;
+    VdecParam hevc_params[3]; // VPS, SPS, PPS, saved across separate access units
     double next_report;
     // Written by the guest thread that calls Decode/Flush; read by ps4_videodec_stats and the
     // summary. The core's own lock is private to it, so the counters have their own.
@@ -394,7 +402,11 @@ void shim_sceVideodecCreateDecoder(GuestContext *ctx) {
     }
     VideodecCtrl *c = (VideodecCtrl *)(ctx->mem_base + ctx->rdx);
     Vdec *d = (Vdec *)calloc(1, sizeof(Vdec));
-    if (d) d->core = h264vt_create("libSceVideodec");
+    const VideodecConfigInfo *cfg = (const VideodecConfigInfo *)(ctx->mem_base + ctx->rdi);
+    if (d) {
+        d->is_hevc = cfg->codecType == VIDEODEC_CODEC_HEVC;
+        d->core = h264vt_create_codec("libSceVideodec", d->is_hevc ? H264VT_CODEC_HEVC : H264VT_CODEC_AVC);
+    }
     if (!d || !d->core) {
         free(d);
         ctx->rax = (uint64_t)(int64_t)VIDEODEC_ERROR_API_FAIL;
@@ -409,7 +421,6 @@ void shim_sceVideodecCreateDecoder(GuestContext *ctx) {
     d->next_report = vdec_mono() + VDEC_REPORT_SEC;
     vdec_dump_config(d);
     if (d->trace) {
-        const VideodecConfigInfo *cfg = (const VideodecConfigInfo *)(ctx->mem_base + ctx->rdi);
         const VideodecResourceInfo *ri = (const VideodecResourceInfo *)(ctx->mem_base + ctx->rsi);
         fprintf(stderr,
                 "[libSceVideodec] decoder %u created: codec %u profile 0x%02x level 0x%02x max %dx%d dpb %d -> rsrc cpu "
@@ -450,34 +461,84 @@ static void vdec_trace(Vdec *d, const H264AuCensus *c, uint64_t au_index, const 
             (unsigned long long)s.aus, (unsigned long long)s.pictures, (long long)s.last_pts);
 }
 
-// M6 Wave 2: Detect Annex-B HEVC access units (VPS type=32 + SPS type=33 with valid
-// non-zero nuh_temporal_id_plus1) so compact HEVC streams run via AMediaCodec video/hevc.
-static bool vdec_au_is_hevc(const uint8_t *au, size_t size) {
-    bool saw_vps = false;
-    bool saw_sps = false;
-    size_t i = 0;
-    while (i + 5 < size) {
-        size_t sc_len = 0;
-        if (au[i] == 0 && au[i + 1] == 0) {
-            if (au[i + 2] == 1) sc_len = 3;
-            else if (i + 6 < size && au[i + 2] == 0 && au[i + 3] == 1) sc_len = 4;
-        }
-        if (sc_len == 0) {
-            i++;
-            continue;
-        }
-        size_t s = i + sc_len;
-        uint8_t b0 = au[s];
-        uint8_t b1 = au[s + 1];
-        if ((b0 & 0x81u) == 0u && (b1 & 0x07u) != 0u) {
-            uint8_t htype = (uint8_t)((b0 >> 1) & 0x3fu);
-            if (htype == 32u) saw_vps = true;
-            else if (htype == 33u) saw_sps = true;
-            if (saw_vps && saw_sps) return true;
-        }
-        i = s + 2;
+static void vdec_clear_hevc_params(Vdec *d) {
+    for (size_t i = 0; i < 3; ++i) {
+        free(d->hevc_params[i].data);
+        d->hevc_params[i] = (VdecParam){0};
     }
-    return false;
+}
+
+static size_t vdec_find_start(const uint8_t *au, size_t size, size_t from, size_t *prefix) {
+    for (size_t i = from; size - i >= 3; ++i) {
+        if (au[i] || au[i + 1]) continue;
+        if (au[i + 2] == 1) {
+            *prefix = 3;
+            return i;
+        }
+        if (size - i >= 4 && au[i + 2] == 0 && au[i + 3] == 1) {
+            *prefix = 4;
+            return i;
+        }
+    }
+    return size;
+}
+
+// Guest config may still say AVC when a local movie was transcoded. Prefer
+// explicit HEVC metadata; otherwise use validated Annex-B parameter sets,
+// retaining only bounded parameter NALs rather than buffering whole movies.
+static int vdec_collect_hevc_params(Vdec *d, const uint8_t *au, size_t size) {
+    size_t prefix = 0;
+    size_t at = vdec_find_start(au, size, 0, &prefix);
+    while (at < size) {
+        const size_t body = at + prefix;
+        size_t next_prefix = 0;
+        const size_t end = vdec_find_start(au, size, body, &next_prefix);
+        const uint8_t *nal = au + body;
+        const size_t len = end - body;
+        int idx = -1;
+        if (len >= 2 && len <= VIDEODEC_HEVC_PARAM_LIMIT && !(nal[0] & 0x81u) && nal[1] == 1) {
+            switch (hevc_nal_type(nal)) {
+            case HEVC_NAL_VPS:
+                // Single-layer VPS, TemporalId 0, with vps_reserved_0xffff_16bits.
+                if (len >= 6 && nal[4] == 0xff && nal[5] == 0xff) idx = 0;
+                break;
+            case HEVC_NAL_SPS: {
+                HevcSpsInfo info;
+                if (hevc_parse_sps(nal, len, &info)) idx = 1;
+                break;
+            }
+            case HEVC_NAL_PPS: {
+                HevcPpsInfo info;
+                if (hevc_parse_pps(nal, len, &info)) idx = 2;
+                break;
+            }
+            default:
+                break;
+            }
+        }
+        if (idx >= 0) {
+            const size_t n = end - at;
+            uint8_t *param = (uint8_t *)malloc(n);
+            if (!param) return H264VT_ERR_NOMEM;
+            memcpy(param, au + at, n);
+            free(d->hevc_params[idx].data);
+            d->hevc_params[idx] = (VdecParam){param, n};
+        }
+        at = end;
+        prefix = next_prefix;
+    }
+    return 0;
+}
+
+static int vdec_replay_hevc_params(H264VtDecoder *core, const Vdec *d) {
+    for (size_t i = 0; i < 3; ++i) {
+        const VdecParam *p = &d->hevc_params[i];
+        if (p->data) {
+            const int rc = h264vt_decode(core, p->data, p->size, 0, 0, 0, NULL);
+            if (rc < 0) return rc;
+        }
+    }
+    return 0;
 }
 
 // int sceVideodecDecode(SceVideodecCtrl *ctrl, const SceVideodecInputData *in,
@@ -508,16 +569,32 @@ void shim_sceVideodecDecode(GuestContext *ctx) {
         SHIM_RETURN();
     }
     const uint8_t *au = ctx->mem_base + in->pAuData;
-    if (!d->codec_checked) {
-        d->codec_checked = true;
-        if (vdec_au_is_hevc(au, (size_t)in->auSize)) {
+    if (!d->is_hevc) {
+        const int probe_result = vdec_collect_hevc_params(d, au, (size_t)in->auSize);
+        if (probe_result < 0) {
+            ctx->rax = (uint64_t)(int64_t)VIDEODEC_ERROR_API_FAIL;
+            SHIM_RETURN();
+        }
+        if (d->hevc_params[0].data && d->hevc_params[1].data) {
             H264VtDecoder *hevc = h264vt_create_codec("libSceVideodec", H264VT_CODEC_HEVC);
-            if (hevc) {
-                h264vt_destroy(d->core);
-                d->core = hevc;
-                d->is_hevc = true;
-                fprintf(stderr, "[libSceVideodec] decoder %u switched to HEVC path\n", d->ordinal);
+            const int replay_result = hevc ? vdec_replay_hevc_params(hevc, d) : H264VT_ERR_SESSION;
+            if (replay_result < 0) {
+                h264vt_destroy(hevc);
+                fprintf(stderr, "[libSceVideodec] decoder %u HEVC initialization failed (%d)\n",
+                        d->ordinal, replay_result);
+                ctx->rax = (uint64_t)(int64_t)VIDEODEC_ERROR_API_FAIL;
+                SHIM_RETURN();
             }
+            h264vt_destroy(d->core);
+            d->core = hevc;
+            d->is_hevc = true;
+            vdec_clear_hevc_params(d);
+            fprintf(stderr, "[libSceVideodec] decoder %u switched to HEVC path\n", d->ordinal);
+        } else if (d->hevc_params[0].data || d->hevc_params[1].data) {
+            // This is probably HEVC but we need the other parameter set before
+            // opening its decoder. Do not send suspected HEVC to the AVC core.
+            ctx->rax = 0;
+            SHIM_RETURN();
         }
     }
     H264AuCensus census;
@@ -525,10 +602,14 @@ void shim_sceVideodecDecode(GuestContext *ctx) {
     const uint64_t au_index = vdec_note_au(d, &census);
     vdec_note_fb(d, ((const VideodecFrameBuffer *)(ctx->mem_base + ctx->rdx))->frameBufferSize);
     if (d->trace) vdec_trace(d, &census, au_index, in);
-    // A failed access unit is logged by the core; like before the refactor, Decode still hands
-    // out a picture decoded earlier and reports success.
-    h264vt_decode(d->core, au, (size_t)in->auSize, (int64_t)in->ptsData, (int64_t)in->dtsData, in->attachedData,
-                  NULL);
+    const int decode_result = h264vt_decode(d->core, au, (size_t)in->auSize,
+                                           (int64_t)in->ptsData, (int64_t)in->dtsData, in->attachedData, NULL);
+    if (decode_result < 0 && d->is_hevc) {
+        fprintf(stderr, "[libSceVideodec] decoder %u HEVC decode failed (%d)\n", d->ordinal, decode_result);
+        ctx->rax = (uint64_t)(int64_t)VIDEODEC_ERROR_API_FAIL;
+        SHIM_RETURN();
+    }
+    // Preserve legacy AVC error-picture / queued-picture semantics.
     int32_t rc = 0;
     H264VtFrame *f = videodec_pop(d);
     if (f) {
@@ -580,6 +661,7 @@ void shim_sceVideodecReset(GuestContext *ctx) {
         ctx->rax = (uint64_t)(int64_t)VIDEODEC_ERROR_HANDLE;
         SHIM_RETURN();
     }
+    vdec_clear_hevc_params(d);
     h264vt_reset(d->core);
     ctx->rax = 0;
     SHIM_RETURN();
@@ -597,6 +679,7 @@ void shim_sceVideodecDeleteDecoder(GuestContext *ctx) {
         SHIM_RETURN();
     }
     d->magic = 0;
+    vdec_clear_hevc_params(d);
     Ps4VideodecStats s;
     vdec_snapshot(d, &s);
     fprintf(stderr,

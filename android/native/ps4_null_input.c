@@ -20,8 +20,10 @@
 #include <time.h>
 
 static _Atomic uint32_t g_live_buttons = 0;
-static _Atomic uint32_t g_pulse_buttons = 0;
-static _Atomic uint64_t g_pulse_until_us = 0;
+/* Per-button expiration preserves overlaps without extending other buttons.
+   Serialize update and snapshot as one operation over the whole pulse mask. */
+static pthread_mutex_t g_pulse_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_pulse_deadlines[32];
 
 /* Multi-step non-blocking repeat queue for Blueprint C Layer 2 short menu hops. */
 static pthread_mutex_t g_rep_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -65,9 +67,14 @@ void ps4_android_input_set_buttons(uint32_t mask, int down) {
 }
 
 void ps4_android_input_pulse_buttons(uint32_t mask, uint32_t duration_ms) {
-    atomic_store_explicit(&g_pulse_buttons, mask, memory_order_relaxed);
-    atomic_store_explicit(&g_pulse_until_us, pad_now_us() + (uint64_t)duration_ms * 1000ull,
-                          memory_order_release);
+    if (!mask || !duration_ms) return;
+    pthread_mutex_lock(&g_pulse_mu);
+    const uint64_t until = pad_now_us() + (uint64_t)duration_ms * 1000ull;
+    for (unsigned bit = 0; bit < 32; ++bit) {
+        if ((mask & (UINT32_C(1) << bit)) && g_pulse_deadlines[bit] < until)
+            g_pulse_deadlines[bit] = until;
+    }
+    pthread_mutex_unlock(&g_pulse_mu);
     __android_log_print(ANDROID_LOG_INFO, "M1C_INPUT", "pulse_buttons mask=0x%x ms=%u", mask, duration_ms);
 }
 
@@ -120,11 +127,13 @@ int32_t scePadReadState(int32_t handle, OrbisPadData *data) {
     if (!data) return ORBIS_PAD_ERROR_INVALID_ARG;
     if (!find_slot(handle)) return ORBIS_PAD_ERROR_INVALID_HANDLE;
     memset(data, 0, sizeof(*data));
+    pthread_mutex_lock(&g_pulse_mu);
     const uint64_t now = pad_now_us();
     uint32_t buttons = atomic_load_explicit(&g_live_buttons, memory_order_relaxed);
-    if (now < atomic_load_explicit(&g_pulse_until_us, memory_order_acquire)) {
-        buttons |= atomic_load_explicit(&g_pulse_buttons, memory_order_relaxed);
+    for (unsigned bit = 0; bit < 32; ++bit) {
+        if (now < g_pulse_deadlines[bit]) buttons |= UINT32_C(1) << bit;
     }
+    pthread_mutex_unlock(&g_pulse_mu);
     pthread_mutex_lock(&g_rep_mu);
     if (g_rep_remaining > 0) {
         if (now >= g_rep_phase_until_us) {

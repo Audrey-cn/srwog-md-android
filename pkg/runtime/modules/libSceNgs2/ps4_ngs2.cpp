@@ -3797,21 +3797,26 @@ void shim_sceNgs2RackDestroy(GuestContext *ctx) {
         SHIM_RETURN();
     }
     std::unique_lock<std::mutex> lock(g_ngs2.mtx);
-    auto it = g_ngs2.racks.find(h);
-    if (it == g_ngs2.racks.end()) {
-        ctx->rax = (uint64_t)ORBIS_NGS2_ERROR_INVALID_RACK_HANDLE;
-        SHIM_RETURN();
+    Rack* rack;
+    {
+        const auto it = g_ngs2.racks.find(h);
+        if (it == g_ngs2.racks.end()) {
+            ctx->rax = (uint64_t)ORBIS_NGS2_ERROR_INVALID_RACK_HANDLE;
+            SHIM_RETURN();
+        }
+        rack = &it->second;
     }
-
-    Rack* rack = &it->second;
     if (rack->initializing || rack->destroying) {
         ctx->rax = ORBIS_NGS2_ERROR_FAIL;
         SHIM_RETURN();
     }
-    auto system_it = g_ngs2.systems.find(rack->system_handle);
-    if (system_it != g_ngs2.systems.end() && system_it->second.rendering) {
-        ctx->rax = ORBIS_NGS2_ERROR_FAIL;
-        SHIM_RETURN();
+    const OrbisNgs2Handle system_h = rack->system_handle;
+    {
+        const auto system_before = g_ngs2.systems.find(system_h);
+        if (system_before != g_ngs2.systems.end() && system_before->second.rendering) {
+            ctx->rax = ORBIS_NGS2_ERROR_FAIL;
+            SHIM_RETURN();
+        }
     }
     if (rack->context_buffer.free_handler && !GuestBufferHandlerStackValid(ctx)) {
         NGS2_WARN(16, "rack 0x%llx: invalid guest stack for buffer release\n", (unsigned long long)h);
@@ -3821,13 +3826,22 @@ void shim_sceNgs2RackDestroy(GuestContext *ctx) {
     ContextBuffer buffer = rack->context_buffer;
     rack->destroying = true;
     const int32_t cleanup_result = CleanupFx2Rack(ctx, *rack, lock);
+    const auto rack_it = g_ngs2.racks.find(h);
+    const auto system_it = g_ngs2.systems.find(system_h);
+    // The destroying flag pins the rack across callbacks, but new entries in
+    // either registry can rehash it. Use only freshly acquired iterators.
+    if (rack_it == g_ngs2.racks.end()) {
+        ctx->rax = ORBIS_NGS2_ERROR_INVALID_RACK_HANDLE;
+        SHIM_RETURN();
+    }
+    rack = &rack_it->second;
     ReleaseRack(*rack);
     if (system_it != g_ngs2.systems.end()) {
         auto& rv = system_it->second.racks;
         rv.erase(std::remove(rv.begin(), rv.end(), rack), rv.end());
     }
 
-    g_ngs2.racks.erase(it);
+    g_ngs2.racks.erase(rack_it);
     lock.unlock();
     const uint32_t buffer_result = ReleaseContextBuffer(ctx, buffer, out_addr);
     ctx->rax = cleanup_result != 0 ? (uint32_t)cleanup_result : buffer_result;

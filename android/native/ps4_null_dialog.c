@@ -173,8 +173,11 @@ static void *sdd_guest(const GuestContext *ctx, uint64_t gaddr, size_t bytes) {
 static char *sdd_guest_strdup(const GuestContext *ctx, uint64_t gaddr, size_t max_len) {
     const char *s = (const char *)sdd_guest(ctx, gaddr, 1);
     if (!s || !ctx) return NULL;
-    uint64_t avail = (ctx->mem_size > gaddr) ? (ctx->mem_size - gaddr) : 0;
-    if ((uint64_t)max_len > avail) max_len = (size_t)avail;
+    // sdd_guest accepts absolute addresses as well as arena-relative offsets.
+    // Derive the range from its normalized result, not the original guest value.
+    const size_t offset = (size_t)((uintptr_t)s - (uintptr_t)ctx->mem_base);
+    const size_t avail = ctx->mem_size - offset;
+    if (max_len > avail) max_len = avail;
     size_t n = strnlen(s, max_len);
     char *r = (char *)malloc(n + 1);
     if (!r) return NULL;

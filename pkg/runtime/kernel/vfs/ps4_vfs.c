@@ -42,6 +42,8 @@ typedef struct {
   uint64_t data_offset;
   uint64_t file_size;
   off_t cur_offset;
+  uint64_t generation;
+  bool cursor_busy;
   ps4_datx_entry_t datx_entry;
   Ps4ZpsarcArchive *zarc;
   char path[512];
@@ -49,6 +51,25 @@ typedef struct {
 
 static VirtualPakFile g_vfiles[MAX_VIRTUAL_FILES];
 static pthread_mutex_t g_vfile_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_vfile_changed = PTHREAD_COND_INITIALIZER;
+static uint64_t g_vfile_generation;
+static unsigned g_zpsarc_inflight;
+
+// Called locked. A waiter belongs to the instance it originally observed,
+// even if close and reopen recycle the descriptor and the cached archive.
+static bool vfile_wait_for_cursor(VirtualPakFile *vf) {
+  const uint64_t generation = vf->generation;
+  while (vf->active && vf->generation == generation && vf->cursor_busy)
+    pthread_cond_wait(&g_vfile_changed, &g_vfile_mutex);
+  return vf->active && vf->generation == generation;
+}
+
+static void vfile_reset_locked(void) {
+  memset(g_vfiles, 0, sizeof(g_vfiles));
+  pthread_cond_broadcast(&g_vfile_changed);
+  while (g_zpsarc_inflight)
+    pthread_cond_wait(&g_vfile_changed, &g_vfile_mutex);
+}
 
 static char *discover_app_root(const char *hint, bool force_hint) {
   // 1. Environment variable override
@@ -275,7 +296,7 @@ void ps4_vfs_init(const char *app_root, bool force_hint) {
   g_mount_count = 0;
 
   pthread_mutex_lock(&g_vfile_mutex);
-  memset(g_vfiles, 0, sizeof(g_vfiles));
+  vfile_reset_locked();
   pthread_mutex_unlock(&g_vfile_mutex);
 
   pthread_mutex_unlock(&g_vfs_mutex);
@@ -675,6 +696,7 @@ static int vfs_open_virtual_zpsarc(const char *guest_path, const char *host_zpsa
   }
   memset(&g_vfiles[slot], 0, sizeof(g_vfiles[slot]));
   g_vfiles[slot].active = 1;
+  g_vfiles[slot].generation = ++g_vfile_generation;
   g_vfiles[slot].is_zpsarc = 1;
   g_vfiles[slot].pak_fd = -1;
   g_vfiles[slot].zarc = zarc;
@@ -761,8 +783,9 @@ int ps4_vfs_open(const char *guest_path, int host_flags, mode_t mode) {
         errno = ENFILE;
         return -1;
       }
+      memset(&g_vfiles[slot], 0, sizeof(g_vfiles[slot]));
       g_vfiles[slot].active = 1;
-      g_vfiles[slot].is_datx = 0;
+      g_vfiles[slot].generation = ++g_vfile_generation;
       g_vfiles[slot].pak_fd = entry.pak_fd;
       g_vfiles[slot].data_offset = entry.data_offset;
       g_vfiles[slot].file_size = entry.size;
@@ -803,7 +826,9 @@ int ps4_vfs_open(const char *guest_path, int host_flags, mode_t mode) {
         errno = ENFILE;
         return -1;
       }
+      memset(&g_vfiles[slot], 0, sizeof(g_vfiles[slot]));
       g_vfiles[slot].active = 1;
+      g_vfiles[slot].generation = ++g_vfile_generation;
       g_vfiles[slot].is_datx = 1;
       g_vfiles[slot].pak_fd = -1;
       g_vfiles[slot].data_offset = 0;
@@ -833,6 +858,7 @@ int ps4_vfs_close(int fd) {
     pthread_mutex_lock(&g_vfile_mutex);
     if (slot >= 0 && slot < MAX_VIRTUAL_FILES && g_vfiles[slot].active) {
       g_vfiles[slot].active = 0;
+      pthread_cond_broadcast(&g_vfile_changed);
       pthread_mutex_unlock(&g_vfile_mutex);
       printf("[ps4-vfs] Virtual close: vfd=%d\n", fd);
       return 0;
@@ -854,13 +880,18 @@ ssize_t ps4_vfs_read(int fd, void *buf, size_t count) {
       return -1;
     }
     VirtualPakFile *vf = &g_vfiles[slot];
+    if (!vfile_wait_for_cursor(vf)) {
+      pthread_mutex_unlock(&g_vfile_mutex);
+      errno = EBADF;
+      return -1;
+    }
     if ((uint64_t)vf->cur_offset >= vf->file_size) {
       pthread_mutex_unlock(&g_vfile_mutex);
       return 0; // EOF
     }
 
     size_t to_read = count;
-    if ((uint64_t)vf->cur_offset + to_read > vf->file_size) {
+    if (to_read > vf->file_size - (uint64_t)vf->cur_offset) {
       to_read = (size_t)(vf->file_size - (uint64_t)vf->cur_offset);
     }
 
@@ -875,16 +906,22 @@ ssize_t ps4_vfs_read(int fd, void *buf, size_t count) {
     }
     if (vf->is_zpsarc) {
       Ps4ZpsarcArchive *zarc = vf->zarc;
-      off_t cur = vf->cur_offset;
+      const off_t cur = vf->cur_offset;
+      const uint64_t generation = vf->generation;
+      vf->cursor_busy = true;
+      ++g_zpsarc_inflight;
       pthread_mutex_unlock(&g_vfile_mutex);
-      ssize_t got = ps4_zpsarc_pread(zarc, buf, to_read, cur);
-      if (got > 0) {
-        pthread_mutex_lock(&g_vfile_mutex);
-        if (g_vfiles[slot].active && g_vfiles[slot].zarc == zarc) {
-          g_vfiles[slot].cur_offset += got;
-        }
-        pthread_mutex_unlock(&g_vfile_mutex);
+      const ssize_t got = ps4_zpsarc_pread(zarc, buf, to_read, cur);
+      const int saved_errno = errno;
+      pthread_mutex_lock(&g_vfile_mutex);
+      if (vf->active && vf->generation == generation) {
+        if (got > 0) vf->cur_offset += got;
+        vf->cursor_busy = false;
       }
+      --g_zpsarc_inflight;
+      pthread_cond_broadcast(&g_vfile_changed);
+      pthread_mutex_unlock(&g_vfile_mutex);
+      errno = saved_errno;
       return got;
     }
     while (total < to_read) {
@@ -946,7 +983,7 @@ ssize_t ps4_vfs_pread(int fd, void *buf, size_t count, off_t offset) {
     }
 
     size_t to_read = count;
-    if ((uint64_t)offset + to_read > vf->file_size) {
+    if (to_read > vf->file_size - (uint64_t)offset) {
       to_read = (size_t)(vf->file_size - (uint64_t)offset);
     }
 
@@ -959,12 +996,18 @@ ssize_t ps4_vfs_pread(int fd, void *buf, size_t count, off_t offset) {
     }
     if (vf->is_zpsarc) {
       Ps4ZpsarcArchive *zarc = vf->zarc;
+      ++g_zpsarc_inflight;
       pthread_mutex_unlock(&g_vfile_mutex);
-      ssize_t got = ps4_zpsarc_pread(zarc, buf, to_read, offset);
+      const ssize_t got = ps4_zpsarc_pread(zarc, buf, to_read, offset);
+      const int saved_errno = errno;
+      pthread_mutex_lock(&g_vfile_mutex);
+      if (--g_zpsarc_inflight == 0) pthread_cond_broadcast(&g_vfile_changed);
+      pthread_mutex_unlock(&g_vfile_mutex);
       if (got < 0) {
         PS4VFS_LOG("zpsarc pread FAILED vfd=%d off=%lld len=%zu errno=%d", fd,
-                   (long long)offset, to_read, errno);
+                   (long long)offset, to_read, saved_errno);
       }
+      errno = saved_errno;
       return got;
     }
     while (total < to_read) {
@@ -1019,6 +1062,11 @@ off_t ps4_vfs_lseek(int fd, off_t offset, int whence) {
       return -1;
     }
     VirtualPakFile *vf = &g_vfiles[slot];
+    if (!vfile_wait_for_cursor(vf)) {
+      pthread_mutex_unlock(&g_vfile_mutex);
+      errno = EBADF;
+      return -1;
+    }
     off_t new_off = vf->cur_offset;
     if (whence == SEEK_SET) {
       new_off = offset;
@@ -1296,7 +1344,7 @@ void ps4_vfs_destroy(void) {
   g_mount_count = 0;
 
   pthread_mutex_lock(&g_vfile_mutex);
-  memset(g_vfiles, 0, sizeof(g_vfiles));
+  vfile_reset_locked();
   pthread_mutex_unlock(&g_vfile_mutex);
 
   pthread_mutex_unlock(&g_vfs_mutex);
