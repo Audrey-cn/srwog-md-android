@@ -256,6 +256,8 @@ bool Swapchain::AcquireNextImage() {
     return !needs_recreation;
 }
 
+extern "C" void ps4_vk_note_present_success();
+
 bool Swapchain::Present() {
     if (!swapchain) {
         // M1d: Create() bailed (surface lost / rebuild pending).
@@ -288,6 +290,7 @@ bool Swapchain::Present() {
     } else {
         ASSERT_MSG(result == vk::Result::eSuccess, "Swapchain presentation failed: {}",
                    vk::to_string(result));
+        ps4_vk_note_present_success();
     }
 
     frame_index = (frame_index + 1) % image_count;

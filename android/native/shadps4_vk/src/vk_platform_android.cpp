@@ -44,7 +44,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -90,7 +93,9 @@ struct VulkanLoader {
 // Activity-derived directories (Turnip pitfall #2: nothing from /sdcard or
 // /data/local/tmp). JNI via SDL's env/activity; exceptions are cleared, failures
 // return empty strings so the caller falls back to the system track.
-static std::string JniActivityPath(bool cache_dir) {
+enum class JniDirKind { Cache, NativeLib, Files };
+
+static std::string JniActivityPath(JniDirKind kind) {
     auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
     auto* activity = static_cast<jobject>(SDL_GetAndroidActivity());
     if (!env || !activity) {
@@ -98,11 +103,11 @@ static std::string JniActivityPath(bool cache_dir) {
     }
     std::string out;
     jclass cls = env->GetObjectClass(activity);
-    if (cache_dir) {
-        jmethodID get_cache =
-            env->GetMethodID(cls, "getCacheDir", "()Ljava/io/File;");
-        if (get_cache && !env->ExceptionCheck()) {
-            jobject file = env->CallObjectMethod(activity, get_cache);
+    if (kind == JniDirKind::Cache || kind == JniDirKind::Files) {
+        const char* method_name = (kind == JniDirKind::Cache) ? "getCacheDir" : "getFilesDir";
+        jmethodID get_dir = env->GetMethodID(cls, method_name, "()Ljava/io/File;");
+        if (get_dir && !env->ExceptionCheck()) {
+            jobject file = env->CallObjectMethod(activity, get_dir);
             if (file && !env->ExceptionCheck()) {
                 jclass fcls = env->GetObjectClass(file);
                 jmethodID abs = env->GetMethodID(fcls, "getAbsolutePath", "()Ljava/lang/String;");
@@ -150,6 +155,89 @@ static std::string JniActivityPath(bool cache_dir) {
     return out;
 }
 
+// Watchdog sentinel (Layer 2 crash-safe auto-fallback): records the active Vulkan
+// track with pending=1 before pipeline creation, and clears pending=0 once 300
+// frames have presented cleanly. If the process crashes while pending=1 (e.g. a
+// vendor Vulkan driver SIGSEGV during story shader compile), the next launch
+// automatically flips to the alternate track and deletes stale VkPipelineCache.
+static std::string g_watchdog_state_path;
+static std::string g_watchdog_active_track;
+static std::atomic<uint32_t> g_watchdog_presents{0};
+static std::atomic<bool> g_watchdog_marked_stable{false};
+
+struct WatchdogState {
+    std::string track;
+    int pending = 0;
+};
+
+static WatchdogState ReadWatchdogState(const std::string& path) {
+    WatchdogState st{};
+    if (path.empty()) return st;
+    std::ifstream in(path);
+    if (!in) return st;
+    std::string line;
+    if (std::getline(in, line)) {
+        char trk[32] = {};
+        int pend = 0;
+        if (std::sscanf(line.c_str(), "track=%31s pending=%d", trk, &pend) == 2) {
+            st.track = trk;
+            st.pending = pend;
+        }
+    }
+    return st;
+}
+
+static void WriteWatchdogState(const std::string& path, const std::string& track, int pending) {
+    if (path.empty()) return;
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        if (!out) return;
+        out << "track=" << track << " pending=" << pending << "\n";
+        out.flush();
+        if (!out) return;
+    }
+    std::rename(tmp.c_str(), path.c_str());
+}
+
+// Copy an external user-supplied Turnip driver from files/custom_driver/ (or
+// external app files dir) into app cacheDir so adrenotools can dlopen it cleanly.
+static bool StageCustomTurnipDriver(const std::string& files_dir, const std::string& cache_dir,
+                                    std::string* out_dir) {
+    if (cache_dir.empty()) return false;
+    const std::array<std::string, 2> candidates = {
+        files_dir.empty() ? std::string{} : (files_dir + "/custom_driver/libvulkan_freedreno.so"),
+        "/sdcard/Android/data/dev.wie.ps4recomp/files/custom_driver/libvulkan_freedreno.so",
+    };
+    for (const auto& src_path : candidates) {
+        if (src_path.empty()) continue;
+        struct stat st {};
+        if (stat(src_path.c_str(), &st) != 0 || st.st_size < 65536) continue;
+
+        const std::string stage_dir = cache_dir + "/custom_turnip";
+        mkdir(stage_dir.c_str(), 0700);
+        const std::string dst_path = stage_dir + "/libvulkan_freedreno.so";
+
+        struct stat dst_st {};
+        bool need_copy = (stat(dst_path.c_str(), &dst_st) != 0 || dst_st.st_size != st.st_size ||
+                          dst_st.st_mtime < st.st_mtime);
+        if (need_copy) {
+            std::ifstream in(src_path, std::ios::binary);
+            std::ofstream out(dst_path, std::ios::binary | std::ios::trunc);
+            if (!in || !out) continue;
+            out << in.rdbuf();
+            out.flush();
+            if (!out) continue;
+            chmod(dst_path.c_str(), 0700);
+        }
+        *out_dir = stage_dir + "/";
+        LOG_INFO(Render_Vulkan, "D20: staged external custom Turnip driver from {} ({} bytes)",
+                 src_path, static_cast<long long>(st.st_size));
+        return true;
+    }
+    return false;
+}
+
 // Qualcomm Adreno detection: ro.hardware.egl / ro.hardware.vulkan contain
 // "adreno" (live evidence on marble 2026-12-13: both = "adreno", ro.board.platform
 // = "taro"; adb getprop, 已证实).
@@ -172,12 +260,9 @@ static bool SystemIsAdreno() {
 #endif // __ANDROID__
 
 
-// D20 track decision must use the DEVICE apiVersion, not the loader's instance
-// version: marble's system loader reports instance 1.3 while the Adreno driver is
-// 1.1.128 (logcat 2026-12-13 22:27: GPU_Vulkan_Version 1.1.128), and shadPS4
-// asserts on the device version (vk_instance.cpp:192-196). Creates and destroys a
-// throwaway instance with NO extensions to read vkPhysicalDeviceProperties.
-static uint32_t ProbeSystemDeviceApiVersion(GetInstanceProcAddrFn gpa) {
+// Probe physical device apiVersion + deviceName through any Vulkan loader
+// (used for both system libvulkan.so and Turnip health verification).
+static uint32_t ProbeLoaderDevice(GetInstanceProcAddrFn gpa, std::string* out_name = nullptr) {
     if (!gpa) return 0;
     auto create_fn = reinterpret_cast<PFN_vkCreateInstance>(gpa(VK_NULL_HANDLE, "vkCreateInstance"));
     if (!create_fn) return 0;
@@ -206,6 +291,9 @@ static uint32_t ProbeSystemDeviceApiVersion(GetInstanceProcAddrFn gpa) {
             VkPhysicalDeviceProperties properties{};
             get_properties(devices[0], &properties);
             version = properties.apiVersion;
+            if (out_name) {
+                *out_name = properties.deviceName;
+            }
         }
     }
     if (auto destroy = reinterpret_cast<PFN_vkDestroyInstance>(gpa(instance, "vkDestroyInstance"))) {
@@ -234,49 +322,76 @@ static VulkanLoader LoadVulkanLoader() {
 
     bool want_turnip = false;
 #if defined(__ANDROID__)
-    // D20: decide on the DEVICE apiVersion (loader instance version is not enough —
-    // marble reports instance 1.3 / device 1.1.128, logcat 2026-12-13 22:27).
-    const uint32_t device_version = ProbeSystemDeviceApiVersion(system_gpa);
-    LOG_INFO(Render_Vulkan, "D20 probe: system instance {}.{} , device {}.{}",
+    std::string sys_name;
+    const uint32_t device_version = ProbeLoaderDevice(system_gpa, &sys_name);
+    const bool adreno = SystemIsAdreno();
+    LOG_INFO(Render_Vulkan, "D20 probe: system instance {}.{}, device {}.{} ('{}'), adreno={}",
              VK_VERSION_MAJOR(version), VK_VERSION_MINOR(version),
-             VK_VERSION_MAJOR(device_version), VK_VERSION_MINOR(device_version));
-    const bool under_1_3 = !system_gpa || device_version < VK_API_VERSION_1_3;
-    if (under_1_3) {
-        const char* force = std::getenv("PS4_USE_TURNIP");
-        const bool forced = force && force[0] == '1';
-        const bool adreno = SystemIsAdreno();
-        want_turnip = forced || adreno;
-        if (want_turnip) {
-            LOG_INFO(Render_Vulkan,
-                     "D20 track 2 (Turnip): system device Vulkan {}.{} (< 1.3), adreno={}, force={}",
-                     VK_VERSION_MAJOR(device_version), VK_VERSION_MINOR(device_version), adreno,
-                     forced ? "1" : "0");
-        } else {
-            LOG_ERROR(Render_Vulkan,
-                      "System device Vulkan {}.{} < 1.3 and GPU not identified as Adreno; set "
-                      "PS4_USE_TURNIP=1 to force the Turnip track",
-                      VK_VERSION_MAJOR(device_version), VK_VERSION_MINOR(device_version));
+             VK_VERSION_MAJOR(device_version), VK_VERSION_MINOR(device_version), sys_name, adreno);
+
+    const std::string tmp_dir = JniActivityPath(JniDirKind::Cache);
+    const std::string native_dir = JniActivityPath(JniDirKind::NativeLib);
+    const std::string files_dir = JniActivityPath(JniDirKind::Files);
+    const std::string state_root = !files_dir.empty() ? files_dir : tmp_dir;
+    if (!state_root.empty()) {
+        g_watchdog_state_path = state_root + "/vk_driver_state.txt";
+    }
+
+    // Explicit override works on ALL devices (including Vulkan 1.3+ flagships):
+    //   PS4_USE_TURNIP=1 -> force Turnip
+    //   PS4_USE_TURNIP=0 -> force system Vulkan
+    const char* force_env = std::getenv("PS4_USE_TURNIP");
+    const bool force_on = force_env && force_env[0] == '1';
+    const bool force_off = force_env && force_env[0] == '0';
+
+    // Default policy (Layer 1): on Adreno GPUs, prefer Mesa Turnip FIRST even when
+    // stock Qualcomm driver reports Vulkan 1.3+ (stock libllvm-glnext.so frequently
+    // crashes compiling GCN->SPIR-V story/scene pipelines). If Turnip fails its
+    // live device probe (e.g. unsupported Adreno 8xx), we cleanly fall back to system.
+    want_turnip = force_on ? true : (force_off ? false : adreno);
+
+    // Layer 2 crash-safe watchdog: if the previous launch crashed before reaching
+    // 300 stable Present frames, automatically flip to the alternate track and clear
+    // stale VkPipelineCache so the user recovers on the very next launch.
+    if (!force_on && !force_off && !g_watchdog_state_path.empty()) {
+        const WatchdogState prev = ReadWatchdogState(g_watchdog_state_path);
+        if (prev.pending == 1 && !prev.track.empty()) {
+            const bool prev_was_turnip = (prev.track == "turnip");
+            const bool can_fallback_system = system_gpa && device_version >= VK_API_VERSION_1_3;
+            if (prev_was_turnip && can_fallback_system) {
+                want_turnip = false;
+                LOG_WARNING(Render_Vulkan,
+                            "D20 watchdog: previous Turnip boot crashed while pending -> "
+                            "auto-falling back to system Vulkan {}.{} & clearing pipeline cache",
+                            VK_VERSION_MAJOR(device_version), VK_VERSION_MINOR(device_version));
+            } else if (!prev_was_turnip && adreno) {
+                want_turnip = true;
+                LOG_WARNING(Render_Vulkan,
+                            "D20 watchdog: previous system Vulkan boot crashed while pending -> "
+                            "auto-switching to Turnip & clearing pipeline cache");
+            }
+            if (!files_dir.empty()) {
+                const std::string cache_file = files_dir + "/shader_cache/vk_pipeline_cache.bin";
+                std::remove(cache_file.c_str());
+            }
         }
-    } else {
-        LOG_INFO(Render_Vulkan, "D20 track 1 (system): device Vulkan {}.{} >= 1.3",
-                 VK_VERSION_MAJOR(device_version), VK_VERSION_MINOR(device_version));
     }
 
     if (want_turnip) {
-        // Turnip pitfall #2: driver inside nativeLibraryDir, tmp = cacheDir.
-        const std::string tmp_dir = JniActivityPath(/*cache_dir=*/true);
-        const std::string native_dir = JniActivityPath(/*cache_dir=*/false);
         if (!tmp_dir.empty() && !native_dir.empty()) {
-            // adrenotools stats `customDriverDir + customDriverName` with NO separator
-            // (third_party/libadrenotools/src/driver.cpp:44), so the dir must carry a
-            // trailing slash — nativeLibraryDir does not have one (logcat evidence:
-            // native=.../lib/arm64).
-            const std::string driver_dir = native_dir + "/";
+            // Layer 3: allow external user-updated Turnip in files/custom_driver/ to
+            // take precedence over the bundled jniLibs copy (zero-rebuild future GPU support).
+            std::string driver_dir;
+            const bool using_custom = StageCustomTurnipDriver(files_dir, tmp_dir, &driver_dir);
+            if (!using_custom) {
+                driver_dir = native_dir + "/";
+            }
             struct stat driver_stat {};
             const int stat_rc = stat((driver_dir + "libvulkan_freedreno.so").c_str(), &driver_stat);
             LOG_INFO(Render_Vulkan,
-                     "D20: linkernsbypass_load_status={} stat({})={} size={}",
-                     linkernsbypass_load_status(), driver_dir + "libvulkan_freedreno.so", stat_rc,
+                     "D20: linkernsbypass_load_status={} custom={} stat({})={} size={}",
+                     linkernsbypass_load_status(), using_custom ? 1 : 0,
+                     driver_dir + "libvulkan_freedreno.so", stat_rc,
                      stat_rc == 0 ? static_cast<long long>(driver_stat.st_size) : -1LL);
             void* turnip_handle = adrenotools_open_libvulkan(
                 RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, tmp_dir.c_str(), native_dir.c_str(),
@@ -286,21 +401,42 @@ static VulkanLoader LoadVulkanLoader() {
                                         dlsym(turnip_handle, "vkGetInstanceProcAddr"))
                                   : nullptr;
             if (turnip_gpa) {
-                loader = VulkanLoader{turnip_handle, turnip_gpa, /*turnip=*/true};
-                LOG_INFO(Render_Vulkan, "D20: Turnip loaded via adrenotools (tmp={}, native={})",
-                         tmp_dir, native_dir);
-                return loader;
+                // Live Turnip health self-check: verify Turnip enumerates a Vulkan 1.3+
+                // physical device on this SoC before committing to Track 2.
+                std::string turnip_dev;
+                const uint32_t turnip_ver = ProbeLoaderDevice(turnip_gpa, &turnip_dev);
+                if (turnip_ver >= VK_API_VERSION_1_3) {
+                    loader = VulkanLoader{turnip_handle, turnip_gpa, /*turnip=*/true};
+                    g_watchdog_active_track = "turnip";
+                    WriteWatchdogState(g_watchdog_state_path, g_watchdog_active_track, 1);
+                    LOG_INFO(Render_Vulkan,
+                             "D20 track 2 (Turnip) ACTIVE: Vulkan {}.{} ('{}', custom={}, tmp={})",
+                             VK_VERSION_MAJOR(turnip_ver), VK_VERSION_MINOR(turnip_ver),
+                             turnip_dev, using_custom ? 1 : 0, tmp_dir);
+                    return loader;
+                }
+                LOG_WARNING(Render_Vulkan,
+                            "D20: Turnip self-check failed (ver={}.{}, dev='{}'); closing Turnip "
+                            "and falling back to system Vulkan",
+                            VK_VERSION_MAJOR(turnip_ver), VK_VERSION_MINOR(turnip_ver), turnip_dev);
+                dlclose(turnip_handle);
+            } else {
+                LOG_ERROR(Render_Vulkan,
+                          "adrenotools_open_libvulkan/vkGetInstanceProcAddr failed (tmp={}, dir={}); "
+                          "falling back to system loader",
+                          tmp_dir, driver_dir);
             }
-            LOG_ERROR(Render_Vulkan,
-                      "adrenotools_open_libvulkan/vkGetInstanceProcAddr failed (tmp={}, native={}); "
-                      "falling back to system loader",
-                      tmp_dir, native_dir);
         } else {
             LOG_ERROR(Render_Vulkan,
                       "JNI dirs unavailable (cache='{}', native='{}'); falling back to system loader",
                       tmp_dir, native_dir);
         }
     }
+
+    g_watchdog_active_track = "system";
+    WriteWatchdogState(g_watchdog_state_path, g_watchdog_active_track, 1);
+    LOG_INFO(Render_Vulkan, "D20 track 1 (system) ACTIVE: device Vulkan {}.{} ('{}')",
+             VK_VERSION_MAJOR(device_version), VK_VERSION_MINOR(device_version), sys_name);
 #endif // __ANDROID__
 
     loader = VulkanLoader{system_handle, system_gpa, /*turnip=*/false};
@@ -310,6 +446,25 @@ static VulkanLoader LoadVulkanLoader() {
 static const VulkanLoader& Loader() {
     static const VulkanLoader loader = LoadVulkanLoader();
     return loader;
+}
+
+extern "C" int ps4_vk_is_turnip_active() {
+    return Loader().turnip ? 1 : 0;
+}
+
+extern "C" void ps4_vk_note_present_success() {
+#if defined(__ANDROID__)
+    if (g_watchdog_marked_stable.load(std::memory_order_relaxed)) {
+        return;
+    }
+    const uint32_t n = g_watchdog_presents.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n >= 300 && !g_watchdog_marked_stable.exchange(true, std::memory_order_acq_rel)) {
+        WriteWatchdogState(g_watchdog_state_path, g_watchdog_active_track, 0);
+        LOG_INFO(Render_Vulkan,
+                 "D20 watchdog: track '{}' confirmed stable after {} presented frames",
+                 g_watchdog_active_track, n);
+    }
+#endif
 }
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL DebugUtilsCallback(
