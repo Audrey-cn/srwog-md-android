@@ -207,6 +207,10 @@ add_subdirectory(shadps4_vk)
 target_link_libraries(main PRIVATE shadps4_core)
 target_link_options(main PRIVATE
     "-Wl,-u,SDL_main"
+    # Apply queued map touches at the root guest pad-read import, not on the SDL
+    # pump thread. The CLI target keeps the unwrapped null backend.
+    "-Wl,--wrap=shim_scePadReadState"
+    "-Wl,--wrap=shim_scePadRead"
     "-Wl,-z,max-page-size=16384"
     "-Wl,--script=${GEN_DIR}/recomp_guest.ld"
     "-Wl,--exclude-libs,ALL")

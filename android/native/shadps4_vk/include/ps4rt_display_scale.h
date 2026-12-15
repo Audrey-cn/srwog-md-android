@@ -21,6 +21,9 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <mutex>
 #include <string_view>
 
 namespace Ps4RtGraphics {
@@ -69,6 +72,57 @@ inline BlitKind SelectDisplayBlit(int scale) {
     default:
         return BlitStretch;
     }
+}
+
+/// Geometry of the last successful presentation, using the exact integer blit destination.
+struct PresentedTouchViewport {
+    int left{}, top{}, right{}, bottom{}, width{}, height{};
+
+    bool Valid() const {
+        return width > 0 && height > 0 && left >= 0 && top >= 0 &&
+               right > left && bottom > top && right <= width && bottom <= height;
+    }
+    bool operator==(const PresentedTouchViewport& other) const {
+        return left == other.left && top == other.top && right == other.right &&
+               bottom == other.bottom && width == other.width && height == other.height;
+    }
+
+    bool Unproject(float nx, float ny, int window_width, int window_height,
+                   float& gx, float& gy) const {
+        if (!Valid() || window_width != width || window_height != height ||
+            !std::isfinite(nx) || !std::isfinite(ny)) return false;
+        const float x = nx * width;
+        const float y = ny * height;
+        if (x < left || x >= right || y < top || y >= bottom) return false;
+        gx = (x - left) / (right - left);
+        gy = (y - top) / (bottom - top);
+        return true;
+    }
+};
+
+struct PresentedTouchState {
+    PresentedTouchViewport viewport{};
+    std::uint64_t revision{};
+};
+
+inline std::mutex PresentedTouchMutex;
+inline PresentedTouchState PresentedTouchSnapshot;
+
+inline void PublishPresentedTouchViewport(PresentedTouchViewport viewport) {
+    std::scoped_lock lock{PresentedTouchMutex};
+    if (!(PresentedTouchSnapshot.viewport == viewport)) {
+        PresentedTouchSnapshot.viewport = viewport;
+        ++PresentedTouchSnapshot.revision;
+    }
+}
+
+inline void InvalidatePresentedTouchViewport() {
+    PublishPresentedTouchViewport({});
+}
+
+inline PresentedTouchState ReadPresentedTouchViewport() {
+    std::scoped_lock lock{PresentedTouchMutex};
+    return PresentedTouchSnapshot;
 }
 
 } // namespace Ps4RtGraphics

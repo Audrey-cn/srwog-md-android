@@ -63,6 +63,9 @@
 #undef MemoryBarrier // ps4rt: winnt.h macro (through fmt), clashes with vk::MemoryBarrier
 #endif
 
+extern "C" int ps4_android_lifecycle_is_background(void);
+extern "C" int ps4_android_surface_fresh(void);
+
 namespace Vulkan {
 
 bool CanBlitToSwapchain(const vk::PhysicalDevice physical_device, vk::Format format) {
@@ -756,6 +759,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // ps4rt: a minimized window has no pixels on Windows (0x0); keep the swapchain and skip
     // presenting until the window is restored.
     if (window.GetWidth() == 0 || window.GetHeight() == 0) {
+        Ps4RtGraphics::InvalidatePresentedTouchViewport();
         free_frame();
         return;
     }
@@ -763,10 +767,12 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // Recreate the swapchain if the window was resized.
     swapchain.UpdateVsync();
     if (window.GetWidth() != swapchain.GetWidth() || window.GetHeight() != swapchain.GetHeight()) {
+        Ps4RtGraphics::InvalidatePresentedTouchViewport();
         swapchain.Recreate(window.GetWidth(), window.GetHeight());
     }
 
     if (!swapchain.AcquireNextImage()) {
+        Ps4RtGraphics::InvalidatePresentedTouchViewport();
         swapchain.Recreate(window.GetWidth(), window.GetHeight());
         if (!swapchain.AcquireNextImage()) {
             // User resizes the window too fast and GPU can't keep up. Skip this frame.
@@ -805,6 +811,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     VmaAllocation shot_alloc{};
     VmaAllocationInfo shot_alloc_info{};
     vk::Extent2D shot_extent{};
+    Ps4RtGraphics::PresentedTouchViewport presented_viewport{};
 
     {
         const vk::Extent2D extent = swapchain.GetExtent();
@@ -861,6 +868,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                 return MakeImageBlitStretch(frame->width, frame->height, extent.width, extent.height);
             }
         }();
+        presented_viewport = {blit.dstOffsets[0].x, blit.dstOffsets[0].y,
+                              blit.dstOffsets[1].x, blit.dstOffsets[1].y,
+                              s32(extent.width), s32(extent.height)};
         // M5 perf: skip full-screen 2400x1080 clearColorImage + barrier when blit overwrites
         // 100% of the swapchain extent (BlitStretch, Android default).
         const bool covers_full_swapchain =
@@ -1009,8 +1019,18 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // Present to swapchain.
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
-        if (!swapchain.Present() && window.GetWidth() != 0 && window.GetHeight() != 0) {
-            swapchain.Recreate(window.GetWidth(), window.GetHeight());
+        if (swapchain.Present()) {
+            if (is_game_frame && !frame->title_screen &&
+                !ps4_android_lifecycle_is_background() && ps4_android_surface_fresh()) {
+                Ps4RtGraphics::PublishPresentedTouchViewport(presented_viewport);
+            } else {
+                Ps4RtGraphics::InvalidatePresentedTouchViewport();
+            }
+        } else {
+            Ps4RtGraphics::InvalidatePresentedTouchViewport();
+            if (window.GetWidth() != 0 && window.GetHeight() != 0) {
+                swapchain.Recreate(window.GetWidth(), window.GetHeight());
+            }
         }
     }
 

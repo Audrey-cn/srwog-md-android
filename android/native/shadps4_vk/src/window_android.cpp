@@ -51,6 +51,7 @@
 #include "ps4rt_overlay.h"
 #include "ps4rt_graphics.h"
 #include "ps4rt_display_scale.h"
+#include "../../aot_direct_touch.h"
 #include "ps4rt_settings.h"
 #include "ps4rt_ultrawide.h"
 
@@ -101,12 +102,14 @@ extern "C" int ps4_android_surface_fresh(void) {
 // on an unchanged size (SDL_windowevents.c:126-137) - a same-resolution HOME round-trip
 // therefore delivers NO event to re-open a gate keyed on them (black resume, build15).
 extern "C" void ps4_android_mark_surface_fresh(void) {
+    Ps4RtGraphics::InvalidatePresentedTouchViewport();
     g_surface_fresh.store(true, std::memory_order_release);
     std::printf("Lifecycle: surface fresh (SurfaceHolder.surfaceCreated)\n");
 }
 
 extern "C" void ps4_android_mark_surface_stale(void) {
     g_surface_fresh.store(false, std::memory_order_release);
+    Ps4RtGraphics::InvalidatePresentedTouchViewport();
     std::printf("Lifecycle: surface stale (SurfaceHolder.surfaceDestroyed)\n");
 }
 
@@ -128,6 +131,7 @@ static void note_lifecycle_event(Uint32 type) {
         if (!g_lifecycle_background.exchange(true, std::memory_order_acq_rel)) {
             std::printf("Lifecycle: backgrounded (Present paused)\n");
         }
+        Ps4RtGraphics::InvalidatePresentedTouchViewport();
         m1c_on_will_enter_background();
         ps4_audioout_aaudio_pause(); // M2b: pause the speaker stream on background
         break;
@@ -527,7 +531,14 @@ void TouchMotion(int64_t id, float x, float y, float win_w, float win_h, float d
     }
 }
 
-extern "C" bool ps4_android_direct_touch_on_tap(float norm_x, float norm_y, int win_w, int win_h);
+void TouchCancelAll() {
+    for (auto& touch : g_touches) touch = TouchPoint{};
+    g_active_count = 0;
+    g_group_taps = 0;
+    g_group_dragged = false;
+    TwoFingerReset();
+    ps4_android_cancel_pending_direct_touch();
+}
 
 void TouchUp(int64_t id, int win_w, int win_h) {
     TouchPoint* t = TouchSlot(id, false);
@@ -675,7 +686,12 @@ bool WindowSDL::PollEvents() {
             SDL_GetWindowSizeInPixels(window, &ww, &wh);
             TouchMotion(event.tfinger.fingerID, event.tfinger.x, event.tfinger.y, (float)ww,
                         (float)wh, SDL_GetWindowDisplayScale(window));
-        } else if (event.type == SDL_EVENT_FINGER_UP || event.type == SDL_EVENT_FINGER_CANCELED) {
+        } else if (event.type == SDL_EVENT_FINGER_CANCELED ||
+                   event.type == SDL_EVENT_WINDOW_FOCUS_LOST ||
+                   event.type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
+                   event.type == SDL_EVENT_DID_ENTER_BACKGROUND) {
+            TouchCancelAll();
+        } else if (event.type == SDL_EVENT_FINGER_UP) {
             int ww = width, wh = height;
             SDL_GetWindowSizeInPixels(window, &ww, &wh);
             TouchUp(event.tfinger.fingerID, ww, wh);

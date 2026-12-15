@@ -8,15 +8,21 @@
 #include <time.h>
 #include <unistd.h>
 
-#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstdlib>
+#include <mutex>
 
-#include "core/memory.h"
+#include "recomp_context.h"
 #include "ps4rt_display_scale.h"
 
 extern "C" {
 extern void ps4_android_input_pulse_buttons(uint32_t mask, uint32_t duration_ms);
 extern int ps4_android_get_scene_state(void);
+extern int ps4_android_lifecycle_is_background(void);
+extern int ps4_android_surface_fresh(void);
+extern void __real_shim_scePadReadState(GuestContext* context);
+extern void __real_shim_scePadRead(GuestContext* context);
 }
 
 namespace {
@@ -39,8 +45,38 @@ constexpr uint64_t kUnitMenuVtableSig   = 0x00e69798ULL;
 
 constexpr uint32_t kPadUp   = 0x0010u;
 constexpr uint32_t kPadDown = 0x0040u;
+constexpr uint32_t kPadCircle = 0x2000u;
 
 std::atomic<bool> g_suppressed{false};
+
+struct PendingTap {
+    float gx, gy;
+    uint64_t at_us;
+    uint64_t viewport_revision;
+};
+std::mutex g_taps_mutex;
+std::array<PendingTap, 8> g_taps{};
+size_t g_tap_first = 0;
+size_t g_tap_count = 0;
+std::atomic<bool> g_has_tap{false};
+
+template <typename... Args>
+void touch_diag(const char* fmt, Args... args) {
+    static const bool enabled = [] {
+        const char* value = std::getenv("PS4RT_DIRECT_TOUCH_DIAG");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    if (enabled) __android_log_print(ANDROID_LOG_INFO, kTag, fmt, args...);
+}
+
+struct VmLock {
+    explicit VmLock(pthread_mutex_t& mutex) : mutex_(mutex), locked(pthread_mutex_lock(&mutex) == 0) {}
+    ~VmLock() { if (locked) pthread_mutex_unlock(&mutex_); }
+    VmLock(const VmLock&) = delete;
+    VmLock& operator=(const VmLock&) = delete;
+    pthread_mutex_t& mutex_;
+    const bool locked;
+};
 
 inline uint64_t now_us() {
     struct timespec ts;
@@ -48,95 +84,89 @@ inline uint64_t now_us() {
     return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000L);
 }
 
-bool guest_pages_resident(uint64_t gaddr, size_t len, uint8_t** out_host) {
-    uint8_t* base = reinterpret_cast<uint8_t*>(Core::MemoryManager::GuestBase());
-    const uint64_t gsize = Core::MemoryManager::GuestSize();
-    if (!base || gsize < 0x20000000ULL) return false;
-    if (gaddr < 0x100000ULL || len == 0 || gaddr > gsize || len > gsize - gaddr) return false;
+// Only used at the root guest input import, with its VM mutex held. The runtime image
+// below the dynamic heap is the initial RW arena; mutable mappings use tracked extents.
+struct CursorPoint { float x, y, z; };
+static_assert(sizeof(CursorPoint) == 3 * sizeof(float));
 
-    const long page_sz = sysconf(_SC_PAGESIZE);
-    if (page_sz <= 0) return false;
-    const uintptr_t ptr = reinterpret_cast<uintptr_t>(base + gaddr);
-    const uintptr_t aligned = ptr & ~static_cast<uintptr_t>(page_sz - 1);
-    const size_t span = static_cast<size_t>((ptr + len) - aligned);
-    const size_t npages = (span + static_cast<size_t>(page_sz) - 1) / static_cast<size_t>(page_sz);
-    if (npages == 0 || npages > 8) return false;
+class GuestAccess {
+public:
+    explicit GuestAccess(GuestContext& context) : context_(context) {}
 
-    unsigned char vec[8];
-    if (mincore(reinterpret_cast<void*>(aligned), npages * static_cast<size_t>(page_sz), vec) != 0) {
-        return false;
+    template <typename T>
+    bool Read(uint64_t addr, T* out) const {
+        auto* src = Range(addr, sizeof(T), PROT_READ);
+        if (!src) return false;
+        std::memcpy(out, src, sizeof(T));
+        return true;
     }
-    for (size_t i = 0; i < npages; ++i) {
-        if ((vec[i] & 1u) == 0) return false;
+
+    template <typename T>
+    bool Write(uint64_t addr, const T& value) const {
+        auto* dst = Range(addr, sizeof(T), PROT_WRITE);
+        if (!dst) return false;
+        std::memcpy(dst, &value, sizeof(T));
+        return true;
     }
-    *out_host = base + gaddr;
-    return true;
-}
 
-template <typename T>
-bool read_guest(uint64_t gaddr, T* out) {
-    uint8_t* p = nullptr;
-    if (!guest_pages_resident(gaddr, sizeof(T), &p)) return false;
-    std::memcpy(out, p, sizeof(T));
-    return true;
-}
+    bool CommitCursor(const CursorPoint& original, const CursorPoint& replacement) const {
+        // The supported ARM64 host can CAS the aligned cursor record as one unit.
+        // Include and preserve the fourth word; it is not part of the cursor.
+        using Word = __uint128_t;
+        static_assert(__atomic_always_lock_free(sizeof(Word), nullptr),
+                      "The Android AOT cursor must support a single lock-free commit");
+        static_assert(kAddrMapCursorX % sizeof(Word) == 0);
+        auto* addr = reinterpret_cast<Word*>(Range(kAddrMapCursorX, sizeof(Word), PROT_READ | PROT_WRITE));
+        if (!addr) return false;
+        Word expected = __atomic_load_n(addr, __ATOMIC_RELAXED);
+        std::array<float, 3> current{};
+        std::memcpy(current.data(), &expected, sizeof(CursorPoint));
+        if (current[0] != original.x || current[1] != original.y || current[2] != original.z) return false;
+        Word desired = expected;
+        std::memcpy(&desired, &replacement, sizeof(replacement));
+        return __atomic_compare_exchange_n(addr, &expected, desired, false,
+                                           __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    }
 
-template <typename T>
-bool write_guest(uint64_t gaddr, const T& val) {
-    uint8_t* p = nullptr;
-    if (!guest_pages_resident(gaddr, sizeof(T), &p)) return false;
-    std::memcpy(p, &val, sizeof(T));
-    return true;
-}
-
-bool read_guest_floats(uint64_t gaddr, float* out, size_t count) {
-    uint8_t* p = nullptr;
-    if (!guest_pages_resident(gaddr, sizeof(float) * count, &p)) return false;
-    std::memcpy(out, p, sizeof(float) * count);
-    return true;
-}
-
-// Convert normalized swapchain tap (0..1, 0..1) into PS4 16:9 game space (gx, gy) in [0..1],
-// matching vk_presenter_android.cpp SelectDisplayBlit exactly for Stretch / SmartStretch / Fit16x9.
-bool swapchain_to_game_uv(float norm_x, float norm_y, int win_w, int win_h, float* out_gx, float* out_gy) {
-    if (win_w <= 0 || win_h <= 0) return false;
-    const float fw = static_cast<float>(win_w);
-    const float fh = static_cast<float>(win_h);
-    const float px = norm_x * fw;
-    const float py = norm_y * fh;
-
-    const int mode = Ps4RtGraphics::DisplayScaleMode.load(std::memory_order_relaxed);
-    float vx = 0.0f, vy = 0.0f, vw = fw, vh = fh;
-    const float game_aspect = 16.0f / 9.0f;
-    const float win_aspect = fw / fh;
-
-    if (mode == Ps4RtGraphics::Fit16x9) {
-        if (win_aspect > game_aspect) {
-            vw = fh * game_aspect;
-            vx = (fw - vw) * 0.5f;
-        } else {
-            vh = fw / game_aspect;
-            vy = (fh - vh) * 0.5f;
+private:
+    uint8_t* Range(uint64_t addr, size_t len, int prot) const {
+        if (!context_.mem_base || context_.mem_size < 0x20000000ULL ||
+            addr < 0x100000ULL || addr >= context_.mem_size ||
+            len > context_.mem_size - addr) return nullptr;
+        bool permitted = false;
+        bool tracked = false;
+        for (const GuestVMExtent* extent = context_.vm_extents; extent; extent = extent->next) {
+            if (addr < extent->addr) {
+                // A range must not cross into the next extent.
+                if (len > extent->addr - addr) return nullptr;
+                break;
+            }
+            if (addr - extent->addr >= extent->size) continue;
+            tracked = true;
+            permitted = !extent->is_free && !extent->is_reserved &&
+                        len <= extent->size - (addr - extent->addr) &&
+                        (extent->prot & prot) == prot;
+            break;
         }
-    } else if (mode == Ps4RtGraphics::SmartStretch) {
-        constexpr float kMaxStretch = 1.12f;
-        if (win_aspect > game_aspect) {
-            vw = std::min(fw, fh * game_aspect * kMaxStretch);
-            vx = (fw - vw) * 0.5f;
-        } else {
-            vh = std::min(fh, (fw / game_aspect) * kMaxStretch);
-            vy = (fh - vh) * 0.5f;
-        }
+        if (!tracked) permitted = addr < context_.heap_ptr && len <= context_.heap_ptr - addr;
+        if (!permitted) return nullptr;
+
+        // Keep the original no-fault-in rule for game-specific tap probes.
+        static const long page_size = sysconf(_SC_PAGESIZE);
+        if (page_size <= 0) return nullptr;
+        const auto ptr = reinterpret_cast<uintptr_t>(context_.mem_base + addr);
+        const auto page_start = ptr & ~static_cast<uintptr_t>(page_size - 1);
+        const size_t span = (ptr - page_start) + len;
+        const size_t pages = (span + static_cast<size_t>(page_size) - 1) / static_cast<size_t>(page_size);
+        unsigned char residence[2]{};
+        if (pages == 0 || pages > sizeof(residence) ||
+            mincore(reinterpret_cast<void*>(page_start), pages * page_size, residence) != 0) return nullptr;
+        for (size_t i = 0; i < pages; ++i) if ((residence[i] & 1u) == 0) return nullptr;
+        return context_.mem_base + addr;
     }
 
-    if (vw <= 1.0f || vh <= 1.0f) return false;
-    const float gx = (px - vx) / vw;
-    const float gy = (py - vy) / vh;
-    if (gx < 0.0f || gx > 1.0f || gy < 0.0f || gy > 1.0f) return false;
-    *out_gx = gx;
-    *out_gy = gy;
-    return true;
-}
+    GuestContext& context_;
+};
 
 inline bool is_half_tile(float v) {
     if (!std::isfinite(v) || std::fabs(v) > 256.0f) return false;
@@ -144,55 +174,31 @@ inline bool is_half_tile(float v) {
     return std::fabs(v - snapped) < 0.08f;
 }
 
-} // namespace
-
-extern "C" void ps4_android_set_direct_touch_suppressed(bool suppressed) {
-    g_suppressed.store(suppressed, std::memory_order_relaxed);
-}
-
-extern "C" bool ps4_android_direct_touch_on_tap(float norm_x, float norm_y, int win_w, int win_h) {
-    if (g_suppressed.load(std::memory_order_relaxed)) return false;
-    // Active only in SCENE_GAMEPLAY_MAP (1): never in movies/title (0) or 3D battle cutscenes (2).
-    if (ps4_android_get_scene_state() != 1) return false;
-
-    // Edge safe-zone & NaN guard: avoid top badges, bottom guide strip, left back-swipe, right radial anchor.
-    if (!std::isfinite(norm_x) || !std::isfinite(norm_y) ||
-        norm_x < 0.025f || norm_x > 0.945f || norm_y < 0.065f || norm_y > 0.915f) {
-        return false;
-    }
-
-    const uint64_t t0 = now_us();
-    float gx = 0.0f, gy = 0.0f;
-    if (!swapchain_to_game_uv(norm_x, norm_y, win_w, win_h, &gx, &gy)) {
-        return false;
-    }
-
+bool ResolveTap(const GuestAccess& guest, float gx, float gy, uint64_t t0) {
     // -------------------------------------------------------------------------
     // Branch A: Intermission Root Menu (7 rows on left)
     // -------------------------------------------------------------------------
     uint64_t interm_vt = 0;
     uint32_t interm_sub = 0;
-    if (read_guest(kAddrIntermVtable, &interm_vt) && interm_vt == kIntermVtableSig &&
-        read_guest(kAddrIntermSubState, &interm_sub) && interm_sub == 0u) {
+    if (guest.Read(kAddrIntermVtable, &interm_vt) && interm_vt == kIntermVtableSig &&
+        guest.Read(kAddrIntermSubState, &interm_sub) && interm_sub == 0u) {
         if (gx >= 0.030f && gx <= 0.270f) {
             const float y0 = 191.0f / 1080.0f;
             const float dy = 75.0f / 1080.0f;
             const int row = static_cast<int>(std::floor((gy - y0) / dy));
             if (row >= 0 && row <= 6) {
                 int32_t cur = -1;
-                if (read_guest(kAddrIntermRow, &cur) && cur >= 0 && cur <= 6) {
+                if (guest.Read(kAddrIntermRow, &cur) && cur >= 0 && cur <= 6) {
                     if (cur == row) {
-                        __android_log_print(ANDROID_LOG_INFO, kTag,
-                                            "INTERMISSION_CONFIRM row=%d dt=%.2fms",
+                        touch_diag("INTERMISSION_CONFIRM row=%d dt=%.2fms",
                                             row, (now_us() - t0) * 0.001);
                         return false; // Already highlighted -> let normal CIRCLE confirm
                     }
                     const int32_t pre = (row > 0) ? (row - 1) : 1;
                     const uint32_t dir = (row > 0) ? kPadDown : kPadUp;
-                    if (write_guest(kAddrIntermRow, pre)) {
+                    if (guest.Write(kAddrIntermRow, pre)) {
                         ps4_android_input_pulse_buttons(dir, 50);
-                        __android_log_print(ANDROID_LOG_INFO, kTag,
-                                            "INTERMISSION_JUMP %d->%d dt=%.2fms",
+                        touch_diag("INTERMISSION_JUMP %d->%d dt=%.2fms",
                                             cur, row, (now_us() - t0) * 0.001);
                         return true;
                     }
@@ -206,34 +212,32 @@ extern "C" bool ps4_android_direct_touch_on_tap(float norm_x, float norm_y, int 
     // Branch B & C: Tactical Map COMMAND Menus (Empty-Tile 7-item / Unit 3-5-item)
     // -------------------------------------------------------------------------
     uint64_t menu_obj = 0;
-    if (read_guest(kAddrTactMenuRootPtr, &menu_obj) &&
+    if (guest.Read(kAddrTactMenuRootPtr, &menu_obj) &&
         menu_obj >= 0x20000000ULL && menu_obj < 0x80000000ULL && (menu_obj & 7ULL) == 0ULL) {
         uint64_t obj_head = 0;
-        if (read_guest(menu_obj, &obj_head)) {
+        if (guest.Read(menu_obj, &obj_head)) {
             // Branch B: Empty-tile 7-item COMMAND
             uint32_t f120 = 0, f128 = 0;
             int32_t cur7 = -1;
             if (obj_head == 0ULL &&
-                read_guest(menu_obj + 0x128ULL, &f128) && f128 == 1u &&
-                read_guest(menu_obj + 0x120ULL, &f120) && (f120 & 0xffu) == 1u &&
-                read_guest(menu_obj + 0x124ULL, &cur7) && cur7 >= 0 && cur7 <= 6) {
+                guest.Read(menu_obj + 0x128ULL, &f128) && f128 == 1u &&
+                guest.Read(menu_obj + 0x120ULL, &f120) && (f120 & 0xffu) == 1u &&
+                guest.Read(menu_obj + 0x124ULL, &cur7) && cur7 >= 0 && cur7 <= 6) {
                 if (gx >= 0.735f && gx <= 0.955f) {
                     const float y0 = 128.0f / 1080.0f;
                     const float dy = 69.0f / 1080.0f;
                     const int row = static_cast<int>(std::floor((gy - y0) / dy));
                     if (row >= 0 && row <= 6) {
                         if (cur7 == row) {
-                            __android_log_print(ANDROID_LOG_INFO, kTag,
-                                                "CMD7_CONFIRM row=%d dt=%.2fms",
+                            touch_diag("CMD7_CONFIRM row=%d dt=%.2fms",
                                                 row, (now_us() - t0) * 0.001);
                             return false;
                         }
                         const int32_t pre = (row > 0) ? (row - 1) : 1;
                         const uint32_t dir = (row > 0) ? kPadDown : kPadUp;
-                        if (write_guest(menu_obj + 0x124ULL, pre)) {
+                        if (guest.Write(menu_obj + 0x124ULL, pre)) {
                             ps4_android_input_pulse_buttons(dir, 50);
-                            __android_log_print(ANDROID_LOG_INFO, kTag,
-                                                "CMD7_JUMP %d->%d dt=%.2fms",
+                            touch_diag("CMD7_JUMP %d->%d dt=%.2fms",
                                                 cur7, row, (now_us() - t0) * 0.001);
                             return true;
                         }
@@ -245,15 +249,14 @@ extern "C" bool ps4_android_direct_touch_on_tap(float norm_x, float norm_y, int 
             // Branch C: Unit COMMAND menu (3..5 items) — safe short DPAD step queue via verified row reader
             int32_t cur_u = -1;
             if (obj_head == kUnitMenuVtableSig &&
-                read_guest(menu_obj + 0x6c28ULL, &cur_u) && cur_u >= 0 && cur_u <= 5) {
+                guest.Read(menu_obj + 0x6c28ULL, &cur_u) && cur_u >= 0 && cur_u <= 5) {
                 if (gx >= 0.735f && gx <= 0.955f) {
                     const float y0 = 128.0f / 1080.0f;
                     const float dy = 69.0f / 1080.0f;
                     const int row = static_cast<int>(std::floor((gy - y0) / dy));
                     if (row >= 0 && row <= 5) {
                         if (cur_u == row) {
-                            __android_log_print(ANDROID_LOG_INFO, kTag,
-                                                "UNIT_CMD_CONFIRM row=%d dt=%.2fms",
+                            touch_diag("UNIT_CMD_CONFIRM row=%d dt=%.2fms",
                                                 row, (now_us() - t0) * 0.001);
                             return false;
                         }
@@ -261,8 +264,7 @@ extern "C" bool ps4_android_direct_touch_on_tap(float norm_x, float norm_y, int 
                         const int steps = delta > 0 ? delta : -delta;
                         if (steps >= 1 && steps <= 4) {
                             ps4_android_input_pulse_repeat(delta > 0 ? kPadDown : kPadUp, steps, 32, 32);
-                            __android_log_print(ANDROID_LOG_INFO, kTag,
-                                                "UNIT_CMD_STEP %d->%d (steps=%d) dt=%.2fms",
+                            touch_diag("UNIT_CMD_STEP %d->%d (steps=%d) dt=%.2fms",
                                                 cur_u, row, steps, (now_us() - t0) * 0.001);
                             return true;
                         }
@@ -281,12 +283,11 @@ extern "C" bool ps4_android_direct_touch_on_tap(float norm_x, float norm_y, int 
         return false;
     }
 
-    float cx = 0.0f, cy = 0.0f, cz = 0.0f;
-    if (!read_guest(kAddrMapCursorX, &cx) ||
-        !read_guest(kAddrMapCursorY, &cy) ||
-        !read_guest(kAddrMapCursorZ, &cz)) {
-        return false;
-    }
+    CursorPoint cursor{};
+    static_assert(kAddrMapCursorY == kAddrMapCursorX + sizeof(float));
+    static_assert(kAddrMapCursorZ == kAddrMapCursorX + 2 * sizeof(float));
+    if (!guest.Read(kAddrMapCursorX, &cursor)) return false;
+    const float cx = cursor.x, cy = cursor.y, cz = cursor.z;
     if (!is_half_tile(cx) || !is_half_tile(cz) || !std::isfinite(cy) || std::fabs(cy) > 128.0f) {
         return false;
     }
@@ -298,13 +299,12 @@ extern "C" bool ps4_android_direct_touch_on_tap(float norm_x, float norm_y, int 
     if (s_last_tp_us != 0 && (t0 - s_last_tp_us) < 2500000ULL &&
         std::fabs(cx - s_last_from_x) < 0.05f && std::fabs(cz - s_last_from_z) < 0.05f) {
         s_last_tp_us = 0;
-        __android_log_print(ANDROID_LOG_INFO, kTag,
-                            "MAP_CUTSCENE_LOCK (%.1f,%.1f) -> pass CIRCLE", cx, cz);
+        touch_diag("MAP_CUTSCENE_LOCK (%.1f,%.1f) -> pass CIRCLE", cx, cz);
         return false;
     }
 
     float vp[16];
-    if (!read_guest_floats(kAddrViewProj, vp, 16)) return false;
+    if (!guest.Read(kAddrViewProj, &vp)) return false;
     for (int i = 0; i < 16; ++i) {
         if (!std::isfinite(vp[i])) return false;
     }
@@ -337,20 +337,89 @@ extern "C" bool ps4_android_direct_touch_on_tap(float norm_x, float norm_y, int 
 
     // Tapping the tile where the cursor already sits -> fall through to CIRCLE (select unit / open menu).
     if (std::fabs(tx - cx) < 0.15f && std::fabs(tz - cz) < 0.15f) {
-        __android_log_print(ANDROID_LOG_INFO, kTag,
-                            "MAP_SAME_TILE (%.1f,%.1f) -> pass CIRCLE dt=%.2fms",
+        touch_diag("MAP_SAME_TILE (%.1f,%.1f) -> pass CIRCLE dt=%.2fms",
                             tx, tz, (now_us() - t0) * 0.001);
         return false;
     }
 
-    if (write_guest(kAddrMapCursorX, tx) && write_guest(kAddrMapCursorZ, tz)) {
+    // Both coordinates are updated at one guest input boundary (no SDL-side
+    // partial write and no guest gameplay step in between). Preserve the elevation.
+    if (guest.CommitCursor(cursor, CursorPoint{tx, cy, tz})) {
         s_last_tp_us = t0;
         s_last_from_x = cx;
         s_last_from_z = cz;
-        __android_log_print(ANDROID_LOG_INFO, kTag,
-                            "MAP_TELEPORT uv=(%.3f,%.3f) (%.1f,%.1f)->(%.1f,%.1f) dt=%.2fms",
+        touch_diag("MAP_TELEPORT uv=(%.3f,%.3f) (%.1f,%.1f)->(%.1f,%.1f) dt=%.2fms",
                             gx, gy, cx, cz, tx, tz, (now_us() - t0) * 0.001);
         return true;
     }
-    return false;
+    // The record changed before commit; discard this stale spatial command rather than
+    // converting it into a potentially unrelated confirm at the current selection.
+    return true;
+}
+
+void ConsumeTap(GuestContext* context) {
+    // The root process owns gameplay; worker pad polls must not mutate its cursor.
+    if (!context || context->process_ctx != context || !g_has_tap.load(std::memory_order_acquire)) return;
+    std::scoped_lock tap_lock{g_taps_mutex};
+    if (g_tap_count == 0) return;
+    const auto tap = g_taps[g_tap_first];
+    g_tap_first = (g_tap_first + 1) % g_taps.size();
+    --g_tap_count;
+    g_has_tap.store(g_tap_count != 0, std::memory_order_release);
+    const uint64_t now = now_us();
+    if (g_suppressed.load(std::memory_order_acquire) || ps4_android_lifecycle_is_background() ||
+        !ps4_android_surface_fresh() || !context->mem_base || now < tap.at_us ||
+        now - tap.at_us > 200000ULL ||
+        tap.viewport_revision != Ps4RtGraphics::ReadPresentedTouchViewport().revision ||
+        ps4_android_get_scene_state() != 1) return;
+
+    VmLock vm_lock{context->vm_mutex};
+    if (!vm_lock.locked) return;
+    if (!ResolveTap(GuestAccess{*context}, tap.gx, tap.gy, now)) {
+        ps4_android_input_pulse_buttons(kPadCircle, 110);
+    }
+}
+
+} // namespace
+
+extern "C" bool ps4_android_direct_touch_on_tap(float norm_x, float norm_y, int win_w, int win_h) {
+    // Preserve the original HUD safe zone before unprojecting the actual blit.
+    if (!std::isfinite(norm_x) || !std::isfinite(norm_y) ||
+        norm_x < 0.025f || norm_x > 0.945f || norm_y < 0.065f || norm_y > 0.915f) return false;
+    if (ps4_android_get_scene_state() != 1) return false;
+    std::scoped_lock lock{g_taps_mutex};
+    if (g_suppressed.load(std::memory_order_acquire) || ps4_android_lifecycle_is_background() ||
+        !ps4_android_surface_fresh()) return false;
+    const auto presented = Ps4RtGraphics::ReadPresentedTouchViewport();
+    PendingTap tap{};
+    if (!presented.viewport.Unproject(norm_x, norm_y, win_w, win_h, tap.gx, tap.gy)) return false;
+    if (g_tap_count == g_taps.size()) return true; // never turn a saturated direct tap into confirm
+    tap.at_us = now_us();
+    tap.viewport_revision = presented.revision;
+    g_taps[(g_tap_first + g_tap_count++) % g_taps.size()] = tap;
+    g_has_tap.store(true, std::memory_order_release);
+    return true;
+}
+
+extern "C" void ps4_android_cancel_pending_direct_touch(void) {
+    std::scoped_lock lock{g_taps_mutex};
+    g_tap_count = 0;
+    g_has_tap.store(false, std::memory_order_release);
+}
+
+extern "C" void ps4_android_set_direct_touch_suppressed(bool suppressed) {
+    g_suppressed.store(suppressed, std::memory_order_release);
+    if (suppressed) ps4_android_cancel_pending_direct_touch();
+}
+
+// The generated AOT import veneers take the linker address of each shim, making these wraps
+// intercept the guest-facing calls while leaving both libScePad implementations untouched.
+extern "C" void __wrap_shim_scePadReadState(GuestContext* context) {
+    ConsumeTap(context);
+    __real_shim_scePadReadState(context);
+}
+
+extern "C" void __wrap_shim_scePadRead(GuestContext* context) {
+    ConsumeTap(context);
+    __real_shim_scePadRead(context);
 }

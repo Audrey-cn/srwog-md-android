@@ -40,6 +40,7 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
 import java.util.Collections;
+import android.util.SparseIntArray;
 
 import org.libsdl.app.SDLActivity;
 
@@ -300,6 +301,9 @@ public class MainActivity extends SDLActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             applyFullscreenImmersive();
+        } else {
+            trackGameplayTouch = false;
+            if (radialView != null) radialView.cancelWheelGesture();
         }
     }
 
@@ -1216,6 +1220,8 @@ public class MainActivity extends SDLActivity {
         private float wheelScroll = 0f;
         private float downX = 0f, downY = 0f, downScroll = 0f;
         private boolean wheelDragging = false;
+        private int wheelPointerId = -1;
+        private boolean confirmingAtDown = false;
         private int lastDetent = 0;
 
         private int hot = -1;
@@ -1287,7 +1293,7 @@ public class MainActivity extends SDLActivity {
         }
 
         void animateOpen() {
-            cancelHold();
+            cancelWheelGesture();
             confirmExit = false;
             hot = -1;
             opening = true;
@@ -1304,7 +1310,7 @@ public class MainActivity extends SDLActivity {
         }
 
         void animateClose() {
-            cancelHold();
+            cancelWheelGesture();
             confirmExit = false;
             hot = -1;
             opening = false;
@@ -1329,7 +1335,7 @@ public class MainActivity extends SDLActivity {
         }
 
         void hideImmediate() {
-            cancelHold();
+            cancelWheelGesture();
             if (anim != null) anim.cancel();
             confirmExit = false;
             hot = -1;
@@ -1714,9 +1720,30 @@ public class MainActivity extends SDLActivity {
 
         @Override
         public boolean onTouchEvent(MotionEvent ev) {
-            float x = ev.getX(), y = ev.getY();
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_CANCEL) {
+                cancelWheelGesture();
+                return true;
+            }
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (wheelPointerId >= 0) cancelWheelGesture();
+                wheelPointerId = ev.getPointerId(ev.getActionIndex());
+            }
+            if (wheelPointerId < 0) return true;
+            if (action == MotionEvent.ACTION_POINTER_DOWN) return true;
+            if (action == MotionEvent.ACTION_POINTER_UP) {
+                // A second finger must not steal ownership or turn an interrupted drag into a tap.
+                if (ev.getPointerId(ev.getActionIndex()) == wheelPointerId) cancelWheelGesture();
+                return true;
+            }
+            int index = ev.findPointerIndex(wheelPointerId);
+            if (index < 0) {
+                cancelWheelGesture();
+                return true;
+            }
+            float x = ev.getX(index), y = ev.getY(index);
             lastTouchX = x;
-            switch (ev.getActionMasked()) {
+            switch (action) {
                 case MotionEvent.ACTION_DOWN:
                     cancelSnap();
                     downX = x;
@@ -1724,6 +1751,7 @@ public class MainActivity extends SDLActivity {
                     downScroll = wheelScroll;
                     wheelDragging = false;
                     lastDetent = Math.max(0, Math.min((int) MAX_SCROLL, Math.round(wheelScroll)));
+                    confirmingAtDown = confirmExit;
                     if (confirmExit) {
                         hot = -1;
                         invalidate();
@@ -1783,11 +1811,12 @@ public class MainActivity extends SDLActivity {
                     return true;
 
                 case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
+                    wheelPointerId = -1;
                     cancelHold();
                     if (confirmExit) {
-                        int c = (ev.getActionMasked() == MotionEvent.ACTION_UP)
-                                ? hitConfirmChip(x, y) : -2;
+                        // The hold that opened the chips is not a confirmation tap.
+                        if (!confirmingAtDown) return true;
+                        int c = hitConfirmChip(x, y);
                         if (c == 0) {
                             confirmExit = false;
                             hideImmediate();
@@ -1802,11 +1831,6 @@ public class MainActivity extends SDLActivity {
                         wheelDragging = false;
                         hot = -1;
                         snapWheelToNearest();
-                        return true;
-                    }
-                    if (ev.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-                        hot = -1;
-                        invalidate();
                         return true;
                     }
                     if (Math.hypot(x - hubX(), y - hubY()) <= dp(36)) {
@@ -1826,6 +1850,17 @@ public class MainActivity extends SDLActivity {
                 default:
                     return super.onTouchEvent(ev);
             }
+        }
+
+        private void cancelWheelGesture() {
+            wheelPointerId = -1;
+            confirmingAtDown = false;
+            if (wheelDragging) wheelScroll = downScroll;
+            wheelDragging = false;
+            hot = -1;
+            confirmExit = false;
+            cancelHold();
+            invalidate();
         }
 
         private void fireNode(int i, float touchX) {
@@ -2029,17 +2064,46 @@ public class MainActivity extends SDLActivity {
             return true;
         }
         int src = event.getSource();
-        if ((src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-                || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
+        int keyCode = event.getKeyCode();
+        boolean isPadKey = KeyEvent.isGamepadButton(keyCode)
+                || (keyCode >= KeyEvent.KEYCODE_DPAD_UP && keyCode <= KeyEvent.KEYCODE_DPAD_CENTER);
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && isPadKey
+                && ((src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                    || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)) {
             setOverlayHidden(true);
         }
         return super.dispatchKeyEvent(event);
     }
 
+    private static final int[] TAKEOVER_AXES = {
+            MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ,
+            MotionEvent.AXIS_RX, MotionEvent.AXIS_RY, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y
+    };
+    private final SparseIntArray padAxesBeyondDeadzone = new SparseIntArray();
+
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        if ((event.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
-            setOverlayHidden(true);
+        int source = event.getSource();
+        if (event.getActionMasked() == MotionEvent.ACTION_MOVE
+                && (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
+            InputDevice device = event.getDevice();
+            int id = event.getDeviceId();
+            int previous = padAxesBeyondDeadzone.get(id);
+            int active = 0;
+            for (int i = 0; i < TAKEOVER_AXES.length; i++) {
+                int axis = TAKEOVER_AXES[i];
+                InputDevice.MotionRange range = device == null ? null : device.getMotionRange(axis, source);
+                if (range == null || range.getMin() >= 0 || range.getMax() <= 0) continue;
+                int bit = 1 << i;
+                float deadzone = Math.max(0.20f, range.getFlat());
+                float value = Math.abs(event.getAxisValue(axis));
+                if (value > (((previous & bit) != 0) ? deadzone * 0.75f : deadzone)) active |= bit;
+            }
+            if (active == 0) padAxesBeyondDeadzone.delete(id);
+            else padAxesBeyondDeadzone.put(id, active);
+            // Held stick/noise after a touch handoff is not a new action. Directional channels
+            // re-arm independently after returning through their deadzone.
+            if ((active & ~previous) != 0) setOverlayHidden(true);
         }
         return super.dispatchGenericMotionEvent(event);
     }
@@ -2052,6 +2116,7 @@ public class MainActivity extends SDLActivity {
                 return;
             }
             gamepadAttached = hide;
+            if (hide) trackGameplayTouch = false;
             overlayRoot.setVisibility(hide ? View.GONE : View.VISIBLE);
             if (hide) {
                 closeAllPanelsImmediate();
