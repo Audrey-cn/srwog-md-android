@@ -119,7 +119,6 @@ public class MainActivity extends SDLActivity {
     private static final String PREFS_GUIDE       = "moon_touch_guide_v1";
     private static final String KEY_BEACON_SEEN   = "beacon_seen";
     private static final String KEY_LEARNED_MASK  = "learned_mask";
-    private static final String KEY_SPEED_MODE    = "speed_mode";
     private static final String KEY_AUTO_SKIP     = "auto_skip_battle";
     private static final String KEY_DISPLAY_SCALE = "display_scale_mode";
 
@@ -159,7 +158,8 @@ public class MainActivity extends SDLActivity {
     private int learnedMask = 0;
     private int recentLearnedBit = 0;
     private int speedMode = SPEED_MODE_1X;
-    private int appliedSpeedMult = 1;
+    // Force the first native sync even when an Activity reuses a running runtime.
+    private int appliedSpeedMult = 0;
     private boolean autoSkipBattle = false;
     private int displayScaleMode = SCALE_STRETCH;
     private boolean gamepadAttached = false;
@@ -259,7 +259,7 @@ public class MainActivity extends SDLActivity {
 
         beaconSeen = guidePrefs.getBoolean(KEY_BEACON_SEEN, false);
         learnedMask = guidePrefs.getInt(KEY_LEARNED_MASK, 0) & GESTURE_ALL;
-        speedMode = Math.max(SPEED_MODE_1X, Math.min(SPEED_MODE_2X, guidePrefs.getInt(KEY_SPEED_MODE, SPEED_MODE_1X)));
+        // Speed belongs to this session. Never restore a previous fast-forward mode.
         autoSkipBattle = guidePrefs.getBoolean(KEY_AUTO_SKIP, false);
 
         loadAgedMechaSprites();
@@ -813,9 +813,6 @@ public class MainActivity extends SDLActivity {
 
     private void setSpeedMode(int mode) {
         speedMode = Math.max(SPEED_MODE_1X, Math.min(SPEED_MODE_2X, mode));
-        if (guidePrefs != null) {
-            guidePrefs.edit().putInt(KEY_SPEED_MODE, speedMode).apply();
-        }
         applyEffectiveSpeedAndBadges(true);
         if (radialView != null) {
             radialView.invalidate();
@@ -875,8 +872,7 @@ public class MainActivity extends SDLActivity {
                 appliedSpeedMult = 1;
             }
         }
-        final boolean showSpeed = (speedMode == SPEED_MODE_2X)
-                || (speedMode == SPEED_MODE_SMART && currentSceneState != SCENE_HIDDEN);
+        final boolean showSpeed = speedMode != SPEED_MODE_1X;
         final boolean showAutoSkip = autoSkipBattle && (currentSceneState != SCENE_HIDDEN);
         if (speedBadgeView != null) {
             if (showSpeed) {

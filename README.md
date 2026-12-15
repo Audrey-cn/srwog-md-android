@@ -4,11 +4,13 @@
 
 # SRW OG: The Moon Dwellers — Android ARM64 AOT Port
 
+[简体中文](#zh-cn) · [日本語](#ja) · [한국어](#ko) · [English](#en)
+
 **PS4 x86-64 → Android ARM64 Ahead-of-Time Static Recompilation · Vulkan (Turnip) · Zero-Emulator Direct Touch**
 
 [![Platform](https://img.shields.io/badge/Platform-Android%20ARM64%20(API%2026%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com/)
 [![Graphics](https://img.shields.io/badge/Renderer-Vulkan%20%2B%20Turnip%201.4.370-AC162C?style=flat-square&logo=vulkan&logoColor=white)](https://www.vulkan.org/)
-[![Release](https://img.shields.io/badge/Milestone-M6.1%20Hardened-0A66C2?style=flat-square)](#milestones--architecture)
+[![Release](https://img.shields.io/badge/Milestone-M6.1%20Hardened-0A66C2?style=flat-square)](#highlights--engineering-achievements)
 [![APK](https://img.shields.io/badge/Release%20APK-14%20MB%20(R8)-6F42C1?style=flat-square)](#build-a-local-byog-copy)
 [![BYOG](https://img.shields.io/badge/Assets-BYOG%20Only%20(Zero%20Copyrighted%20Data)-D97706?style=flat-square)](#legal--non-commercial-study-disclaimer)
 [![License](https://img.shields.io/badge/License-GPL--2.0-blue?style=flat-square)](LICENSE)
@@ -23,12 +25,85 @@
 
 ---
 
+<a id="zh-cn"></a>
+
+## 简体中文 · 新功能与操作
+
+适用于支持 Vulkan 的 Android 8.0 及以上 ARM64 设备。请自备合法持有的游戏数据。APK 与数据包分开存放，[构建与数据目录](#build-a-local-byog-copy)见下文。四语说明不改变游戏内语言。
+
+| 操作 | 用法 |
+|---|---|
+| 地图与摇杆 | 点机体或地格可移动光标并确认。按住画面任意位置设定隐形左摇杆中心，拖动控制方向，回到中心或松手停止。拖动后松手不会确认。 |
+| 菜单与武器 | 点另一行移动高亮，再点高亮行相当于按 ○。武器名称和数值区都能点。反击时从「行动设定」进入「变更武器」。灰色项目可查看，能否使用由游戏判定。 |
+| 轮盘与整备 | 从画面右侧向内滑动，触发区已向内扩展。上下滑动轮盘可找到「整備操作」，用于切换机体、加减、返回和确认。「跳過演出」向游戏发送 R1＋OPTIONS，支持跳过的剧情才会响应。 |
+| 战斗速度 | 冷启动默认 **1× 常速**，高刷屏按游戏请求的同步间隔限制出帧。轮盘依次切换常速、智能变速、手动 2×。智能模式识别到战斗时会切到 2×。点顶部速度标记即可恢复常速。触屏长按不再连发 ○，触控指令重叠也不会合成 R1＋○。 |
+| 存档与后台 | 点地图空格打开指令，选择中途保存，确认前留意是否会覆盖旧记录。标题画面选 **CONTINUE** 恢复。按 Home 或在轮盘关闭时连按两次返回可切到后台。系统回收进程后需重新读档。 |
+| 显示 | 轮盘可切换原生 16:9、全屏和智能缩放，启动时沿用上次的画面比例。Android 控件以屏幕分辨率绘制。Adreno 840 使用 Turnip 时场景默认 720p，可[调整内部分辨率](#resolution)。 |
+
+<a id="ja"></a>
+
+## 日本語 · 新機能と操作方法
+
+Vulkan 対応の Android 8.0 以上の ARM64 端末が対象です。ご自身で正規に入手したゲームデータを APK とは別に用意してください。[ビルドとデータの配置](#build-a-local-byog-copy)を参照してください。このガイドの言語を選んでもゲーム内の言語は変わりません。
+
+| 項目 | 操作方法 |
+|---|---|
+| マップとスティック | 機体やマスをタップすると、カーソルが移動して決定します。画面に触れた位置が見えない左スティックの中心です。ドラッグで移動し、中心に戻すか指を離すと止まります。ドラッグ後に指を離しても決定されません。 |
+| メニューと武器 | 別の行をタップして選択し、選択中の行をタップすると ○ で決定します。武器名と数値のどちらもタップできます。反撃時は「行動設定」から「武器変更」を選びます。グレーの武器も詳細を確認できますが、使用条件はゲームに従います。 |
+| コマンドホイール | 画面右側から内側へスワイプします。端から少し離れた場所でも開けます。ホイールを上下に動かして「整備操作」を開くと、機体切替、増減、戻る、決定が使えます。「跳過演出」は R1＋OPTIONS を送り、スキップ可能なイベントを進めます。 |
+| 戦闘速度 | 起動時は **1× 等速** です。高リフレッシュレートの端末でもゲームが指定した同期間隔を守ります。ホイールで等速、自動、手動 2× の順に切り替えます。自動では戦闘を検出すると 2× になります。画面上部の速度表示をタップすると等速に戻ります。長押しで ○ を連打したり、タッチ操作が重なって R1＋○ が入力されたりすることはありません。 |
+| セーブと再開 | マップの空きマスをタップして中断セーブを選び、上書きの有無を確認します。タイトルの **CONTINUE** で再開します。ホームに戻るか、ホイールを閉じて戻るを 2 回押すとバックグラウンドに移ります。OS がプロセスを終了した場合はロードが必要です。 |
+| 表示 | 16:9、全画面、スマート表示から選べます。前回の設定は起動時から反映されます。Android の操作パネルは端末の解像度で描画します。Adreno 840 と Turnip の組み合わせでは[内部解像度](#resolution)の初期値は 720p です。 |
+
+<a id="ko"></a>
+
+## 한국어 · 새 기능과 조작법
+
+Vulkan을 지원하는 Android 8.0 이상 ARM64 기기가 필요합니다. 정식으로 소유한 게임 데이터를 APK와 별도로 준비하세요. [빌드 및 데이터 배치](#build-a-local-byog-copy)를 참고하세요. 안내서의 언어를 바꿔도 게임 내 언어는 바뀌지 않습니다.
+
+| 항목 | 조작법 |
+|---|---|
+| 지도와 스틱 | 기체나 칸을 탭하면 커서가 이동하고 선택이 확정됩니다. 화면에 처음 손가락을 댄 곳이 보이지 않는 왼쪽 스틱의 중심입니다. 드래그하면 이동하고, 중심으로 돌아오거나 손을 떼면 멈춥니다. 드래그 후 손을 떼도 선택이 확정되지 않습니다. |
+| 메뉴와 무기 | 다른 행을 탭하면 강조 표시가 이동합니다. 강조된 행을 다시 탭하면 ○ 버튼처럼 확정됩니다. 무기 이름과 수치 영역 모두 탭할 수 있습니다. 반격할 때는 행동 설정에서 무기 변경을 선택하세요. 회색 항목도 살펴볼 수 있으며 사용 가능 여부는 게임에서 결정합니다. |
+| 커맨드 휠 | 화면 오른쪽에서 안쪽으로 스와이프하세요. 가장자리에서 조금 떨어진 곳에서도 열립니다. 휠을 위아래로 밀어 ‘整備操作’를 열면 기체 전환, 수치 조절, 뒤로 가기, 확인 버튼이 나타납니다. ‘跳過演出’은 R1＋OPTIONS를 입력해 건너뛸 수 있는 이벤트를 넘깁니다. |
+| 전투 속도 | 앱을 새로 실행하면 **1× 기본 속도**로 시작합니다. 고주사율 화면에서도 게임이 요청한 동기화 간격을 따릅니다. 휠에서 기본, 자동, 수동 2× 순으로 전환합니다. 자동 모드에서는 전투가 감지되면 2×로 바뀝니다. 상단 속도 표시를 탭하면 기본 속도로 돌아갑니다. 길게 눌러도 ○가 연속 입력되지 않으며 터치 명령이 겹쳐도 R1＋○가 입력되지 않습니다. |
+| 저장과 복귀 | 지도에서 빈칸을 탭하고 중간 저장을 선택하세요. 기존 저장을 덮어쓰는지 확인한 뒤 진행하세요. 타이틀의 **CONTINUE**로 이어 할 수 있습니다. 홈을 누르거나 휠을 닫고 뒤로 가기를 두 번 누르면 앱이 백그라운드로 이동합니다. 시스템이 프로세스를 종료하면 저장 데이터를 불러와야 합니다. |
+| 화면 | 원본 16:9, 전체 화면, 스마트 모드 중 마지막으로 선택한 설정이 시작부터 적용됩니다. Android 조작 버튼은 기기 해상도로 표시됩니다. Adreno 840에서 Turnip을 쓰면 기본 [내부 해상도](#resolution)는 720p입니다. |
+
+<a id="en"></a>
+
+## English · New features and controls
+
+Use a Vulkan-capable ARM64 device running Android 8.0 or later. Supply your own legally obtained game data separately from the APK. See [local builds and data layout](#build-a-local-byog-copy). These translations cover the guide only. The game keeps its original language.
+
+| Control | How to use it |
+|---|---|
+| Map and left stick | Tap a unit or tile to move the cursor and confirm. Touch anywhere on the game surface to set the center of an invisible analog stick. Drag to steer. Return to center or lift to stop. Lifting after a drag never confirms. |
+| Menus and weapons | Tap a different row to highlight it. Tap the highlighted row to confirm with ○. Both the name and stats are tap targets. For a counterattack, open Action Settings and choose Change Weapon. You can inspect grey entries. The game determines which ones are available. |
+| Command wheel | Swipe inward from the right side. The wider activation area lets you start away from the system gesture edge. Scroll the wheel to **整備操作** for unit switching, plus/minus, back and confirm. **跳過演出** sends R1 + OPTIONS for events that allow skipping. |
+| Battle speed | Each cold launch starts at **1×**. High-refresh displays respect the game's requested sync interval. The wheel cycles through normal, Smart and manual 2×. Smart switches to 2× when it detects a battle. Tap the speed badge at the top to return to normal. Resting a finger no longer repeats ○. Overlapping touch commands cannot send R1 + ○ together. |
+| Save and resume | Tap an empty tile and choose the mid-stage save command. Check for an overwrite prompt. Select **CONTINUE** at the title screen to resume. Home or two Back presses with the wheel closed send the game to the background. Reload your save if Android ends the process. |
+| Display | Choose original 16:9, full screen or smart scaling. The saved aspect ratio applies from startup. Android controls use the screen's native resolution. On Adreno 840 with Turnip, [internal resolution](#resolution) defaults to 720p. |
+
+<a id="resolution"></a>
+
+### 内部分辨率 · 内部解像度 · 내부 해상도 · Internal resolution
+
+`Android/data/<applicationId>/files/render_scale.txt` · `scale=720` / `scale=900` / `scale=1080`
+
+- 与 `app0/` 同级，写入上面任意一行配置后重启游戏。
+- `app0/` と同じ階層に置き、上の設定を 1 つだけ書いてゲームを再起動してください。
+- `app0/`와 같은 위치에 파일을 만들고 위 설정 중 하나를 한 줄로 입력한 뒤 게임을 다시 시작하세요.
+- Put this file next to `app0/`, enter one of the settings above on a single line and restart the game.
+
+---
+
 ## Real-Device Showcase (`Android ARM64 · M6.1`)
 
 | Pilot Cut-In (`60 FPS · Hardware HEVC`) | Lunar Tactical Grid (`AOT Direct Touch`) |
 | :---: | :---: |
 | <img src="docs/showcase/01_cutin_720p_hevc.webp" alt="Pilot cut-in running smoothly on Android ARM64" width="100%" /> | <img src="docs/showcase/02_tactical_map_clean.webp" alt="Clean lunar tactical map with zero D-pad clutter" width="100%" /> |
-| **7-Wing Aged Steel Rotary Wheel (Tactical Map)** | **Unified Intermission Rotary & Smart Scale** |
+| **Original M6.1 Command Wheel (Tactical Map)** | **Unified Intermission Rotary & Smart Scale** |
 | <img src="docs/showcase/03_rotary_wheel_map.webp" alt="7-wing cold-blue steel rotary wheel on tactical map" width="100%" /> | <img src="docs/showcase/04_intermission_unified_rotary.webp" alt="Unified rotary wheel in intermission menu" width="100%" /> |
 
 ---
@@ -37,10 +112,7 @@
 
 - **Ahead-of-Time (AOT) Native ARM64 Execution**: Statically translates PS4 x86-64 binaries via `PS4Recomp` into native ARM64 C/C++ (`libmain.so`), avoiding dynamic JIT overhead on mobile CPUs.
 - **Dual-Track Vulkan + Turnip ICD**: Uses the adapted `shadPS4` Vulkan backend with runtime Turnip (`libvulkan_freedreno.so`) loading on Adreno GPUs and automatic fallback to system Vulkan.
-- **Console-Native Direct Touch (Zero Emulator Clutter)**:
-  - **3D Ground-Plane Inverse Projection**: Tap tactical grid tiles and intermission menus directly — no permanent floating D-pad or face buttons.
-  - **7-Wing Aged Steel Rotary Wheel**: Docked right-edge tab unfolds 2×/Smart Speed, Auto-Skip, Global Command, Unit Details, Switch Unit, and Smart Scale, visually aged to blend with native Banpresto UI.
-  - **Seamless Gamepad Support**: Instant switch between Touch and Bluetooth/USB controllers.
+- **[Touch and gamepad controls](#en)** — Tap map tiles and supported menu rows, drag to move the analog stick, or use a Bluetooth or USB controller. The scrollable command wheel includes eight commands.
 - **Extreme Storage & Media Optimization**:
   - Seekable **Zstd-19 `.zpsarc`** VFS streaming + **720p HEVC `AMediaCodec` (`sw=0`)** hardware movie decode cut local BYOG footprint from **12 GB → 6.8 GB (-43%)**.
   - R8 + native symbol stripping keeps the Release APK at **14 MB**.
@@ -87,17 +159,12 @@ ps4-recomp -target android -compile=false -o build-android /path/to/your/local/e
 bash android/scripts/build_android.sh --release --debug-key
 ```
 
-### Touch controls and scene resolution
-
-Hold one finger anywhere on the game surface to set the left stick origin. Drag to steer, move back to center to stop, or lift to release. A drag never confirms a choice. Short taps keep the direct selection controls. The right-edge command wheel remains available.
-
-On Adreno 840 with Turnip the default internal scene resolution is 720p. To override it, place a readable `render_scale.txt` next to `app0/` in the app's external files directory. Use one line, `scale=900`, `scale=1080` or `scale=720`, then restart the app. The Android controls retain the display resolution.
-
 ### Stage Your Local BYOG Data on Device
-The runtime reads game data from external app storage — **never** from inside the APK:
+Replace `<applicationId>` with the installed package name (for example, `dev.wie.ps4recomp`). The runtime reads game data from external app storage.
 
 ```text
-/sdcard/Android/data/dev.wie.ps4recomp/files/
+/sdcard/Android/data/<applicationId>/files/
+├── render_scale.txt  (optional)
 └── app0/
     ├── guest_image.bin
     └── (your local BYOG .zpsarc / .cpk / data files)
@@ -127,4 +194,4 @@ This project is an independent, non-commercial **software preservation, AOT comp
 
 ## Contact & Technical Exchange
 
-Interested in AOT recompilation, Android Vulkan/Turnip tuning, or console-to-touch UX research? Feel free to open a GitHub Issue or reach out via my GitHub profile (**[@Audrey-cn](https://github.com/Audrey-cn)**).
+Interested in AOT recompilation, Android Vulkan/Turnip tuning, or console-to-touch UX research? Feel free to open a GitHub Issue in this fork.

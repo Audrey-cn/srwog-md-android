@@ -37,6 +37,63 @@ public final class TouchTargetTest {
         expect(324, 37, TouchTarget.MOVE, 0, 1);
     }
 
+    private void weaponList() {
+        Arrays.fill(screen.pixels, 0);
+        int text = 0xf0b400;
+        paint(45, 54, 22, 3, text);
+        paint(139, 54, 60, 3, text);
+        paint(32, 142, 24, 4, text);
+        paint(29, 132, 320, 1, CYAN);
+        paint(52, 62, 35, 6, 0xdddddd);
+        paint(52, 73, 30, 6, 0x414140);
+        paint(52, 117, 30, 6, 0xaaaaaa);
+        expect(90, 76, TouchTarget.BLOCK, 0, 0);
+        paint(28, 60, 328, 1, 0x6ea7cb);
+        paint(28, 70, 328, 1, 0x5894ba);
+        expect(65, 65, TouchTarget.CONFIRM, 0, 0);
+        expect(332, 76, TouchTarget.MOVE, 0, 1);
+        expect(125, 120, TouchTarget.MOVE, 0, 5);
+        expect(65, 87, TouchTarget.BLOCK, 0, 0);
+        expect(65, 55, TouchTarget.BLOCK, 0, 0);
+        expect(65, 140, TouchTarget.BLOCK, 0, 0);
+        expect(54, 197, TouchTarget.BACK, 0, 0);
+        paint(28, 60, 328, 11, 0);
+        paint(52, 62, 35, 6, 0xdddddd);
+        paint(28, 71, 328, 1, 0x285879);
+        paint(28, 81, 328, 1, 0x5784a1);
+        expect(280, 65, TouchTarget.MOVE, 0, -1);
+        expect(55, 76, TouchTarget.CONFIRM, 0, 0);
+    }
+
+    private void actionPopup() {
+        Arrays.fill(screen.pixels, 0);
+        paint(45, 48, 80, 2, CYAN);
+        paint(39, 157, 90, 1, CYAN);
+        paint(48, 112, 26, 4, 0xdda511);
+        paint(43, 62, 90, 1, 0x4d647e);
+        paint(43, 72, 90, 1, 0x38516d);
+        expect(96, 78, TouchTarget.MOVE, 0, 1);
+        expect(56, 67, TouchTarget.CONFIRM, 0, 0);
+        expect(130, 110, TouchTarget.BLOCK, 0, 0);
+        expect(314, 185, TouchTarget.BLOCK, 0, 0);
+    }
+
+    private void forecast() {
+        Arrays.fill(screen.pixels, 0);
+        paint(202, 8, 160, 5, CYAN);
+        paint(298, 179, 26, 3, 0xf5c420);
+        paint(96, 176, 254, 3, CYAN);
+        paint(96, 179, 60, 7, CYAN);
+        expect(126, 183, TouchTarget.CONFIRM, 0, 0);
+        expect(318, 183, TouchTarget.MOVE, -1, 0);
+        paint(288, 179, 60, 7, CYAN);
+        paint(298, 179, 26, 3, 0xf5c420);
+        paint(106, 179, 26, 3, 0xf5c420);
+        expect(126, 183, TouchTarget.BLOCK, 0, 0);
+        paint(96, 179, 60, 7, 0);
+        expect(126, 183, TouchTarget.MOVE, 1, 0);
+    }
+
     private void modal() {
         Arrays.fill(screen.pixels, 0);
         paint(68, 69, 60, 12, CYAN);
@@ -109,6 +166,9 @@ public final class TouchTargetTest {
         TouchTargetTest test = new TouchTargetTest();
         test.command();
         test.modal();
+        test.weaponList();
+        test.actionPopup();
+        test.forecast();
         test.map();
         test.pan();
     }

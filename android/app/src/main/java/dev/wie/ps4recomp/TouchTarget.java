@@ -90,6 +90,87 @@ final class TouchTarget {
         return action;
     }
 
+    private int gold(int left, int top, int width, int height) {
+        int count = 0;
+        for (int y = top; y < top + height; y++) {
+            for (int x = left; x < left + width; x++) {
+                int p = pixels[y * W + x], r = (p >> 16) & 255;
+                if (r > 115 && ((p >> 8) & 255) > 72 && r - (p & 255) > 65) count++;
+            }
+        }
+        return count;
+    }
+
+    // SELECT-WEAPON and the fourth status tab share a gold table header and a
+    // divider above the cost panel. The row itself stays dark when selected.
+    private boolean weaponTable() {
+        return gold(43, 51, 40, 10) > 16 && gold(126, 51, 220, 10) > 70
+                && gold(32, 138, 50, 49) > 55 && cyan(28, 129, 320, 6) > 145;
+    }
+
+    private boolean weaponName(int center) {
+        int letters = 0;
+        for (int y = center - 3; y <= center + 3; y++) {
+            for (int x = 48; x < 120; x++) {
+                int p = pixels[y * W + x], r = (p >> 16) & 255;
+                // Disabled entries still have dim grey text and can be inspected.
+                if (r > 48 && Math.abs((p & 255) - r) < 34 && ++letters >= 10) return true;
+            }
+        }
+        return false;
+    }
+
+    private int border(int left, int y, int width) {
+        int peak = 0;
+        for (int offset = -1; offset <= 1; offset++)
+            peak = Math.max(peak, blue(left, y + offset, width, 1));
+        return peak;
+    }
+
+    private int outlinedRows(int y, int first, int count, int left, int width, boolean weapons) {
+        int row = (y - first + 5) / 11;
+        if (y < first - 5 || row >= count || (weapons && !weaponName(first + row * 11))) return BLOCK;
+        int active = -1, best = 0, second = 0;
+        for (int i = 0; i < count; i++) {
+            int center = first + i * 11;
+            if (weapons && !weaponName(center)) continue;
+            // Check both edges so the adjacent row cannot borrow the selected border.
+            int value = Math.min(border(left, center - 5, width), border(left, center + 5, width));
+            if (value > best) {
+                second = best;
+                best = value;
+                active = i;
+            } else {
+                second = Math.max(second, value);
+            }
+        }
+        if (best < 81 || best - second < 13) return BLOCK;
+        return select(active, row, false);
+    }
+
+    // The four commands below the battle forecast wrap. Move one step at a
+    // time across the ends, because support may be disabled and skipped.
+    private int forecast(int x, int y) {
+        if (x < 95 || x >= 351 || y < 175 || y >= 193) return BLOCK;
+        int active = -1, best = 0, next = 0;
+        for (int i = 0; i < 4; i++) {
+            int glow = cyan(96 + i * 64, 176, 60, 15);
+            if (glow > best) {
+                next = best;
+                best = glow;
+                active = i;
+            } else next = Math.max(next, glow);
+        }
+        if (best < 245 || best - next < 42) return BLOCK;
+        int action = select(active, (x - 95) / 64, true);
+        if (Math.abs(dx) == 3) dx = -Integer.signum(dx);
+        return action;
+    }
+
+    private boolean unitRow(int y) {
+        return cyan(296, y - 4, 10, 9) > 9 && cyan(345, y - 4, 10, 9) > 9;
+    }
+
     int tap(int x, int y) {
         dx = dy = 0;
         onMap = false;
@@ -103,6 +184,29 @@ final class TouchTarget {
                 return select(yes > no ? 0 : 1, x < 192 ? 0 : 1, true);
             }
         }
+        if (weaponTable()) {
+            // Leave the top tab strip to the normal status page handler.
+            if (y >= 32) {
+                if (y >= 190 && y <= 204) {
+                    if (x >= 48 && x < 65) return BACK;
+                    if (x >= 65 && x < 89) return DETAILS;
+                    if (x >= 26 && x < 48 && cyan(200, 10, 70, 18) < 100) return CONFIRM;
+                }
+                if (x < 27 || x > 356) return BLOCK;
+                return outlinedRows(y, 65, 6, 32, 320, true);
+            }
+            if (cyan(200, 10, 70, 18) < 100) return BLOCK;
+        }
+        // The counterattack action popup precedes the weapon list.
+        if (cyan(45, 48, 83, 10) > 100 && cyan(38, 155, 99, 5) > 50
+                && gold(47, 108, 83, 35) > 82) {
+            if (x < 41 || x > 135) return BLOCK;
+            return outlinedRows(y, 67, 4, 44, 88, false);
+        }
+        if (y >= 175 && y < 193 && cyan(197, 5, 166, 19) > 500
+                && cyan(96, 176, 254, 15) > 595 && gold(294, 179, 52, 12) > 12) {
+            return forecast(x, y);
+        }
         // A dialogue window at the bottom takes priority over the radar behind it.
         if (y > 153 && cyan(100, 151, 172, 13) > 220 && blue(110, 173, 146, 17) < 110)
             return CONFIRM;
@@ -110,10 +214,9 @@ final class TouchTarget {
         if (rule(293, 31, 61) && rule(293, 74, 61) && rule(293, 116, 61)) {
             return rows(x, y, 282, 366, 37, 14, 7);
         }
-        if (rule(302, 26, 43) && rule(302, 40, 43) && cyan(353, 24, 7, 40) > 32) {
+        if ((rule(302, 26, 43) || rule(302, 40, 43)) && unitRow(33) && unitRow(47)) {
             int n = 2;
-            while (n < 6 && cyan(299, 26 + n * 14, 49, 11) >= 78
-                    && cyan(353, 26 + n * 14, 7, 11) > 8) n++;
+            while (n < 6 && unitRow(33 + n * 14)) n++;
             return rows(x, y, 294, 356, 33, 14, n);
         }
         // Four horizontal unit / pilot / machine / weapon tabs and footer.

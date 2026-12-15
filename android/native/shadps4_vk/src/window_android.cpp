@@ -337,17 +337,7 @@ float ps4rt_gesture_step_mult = 1.0f;
 //   * two-finger tap (simultaneous, no drag)  -> CROSS   cancel / back
 //   * single-finger drag                      -> UP/DOWN/LEFT/RIGHT pulses every
 //     48dp of dominant-axis travel (finger direction = cursor direction)
-//   * single-finger hold >400ms               -> CIRCLE auto-repeat = fast-forward
-//     (dialogue skip / battle-animation speed-up)
-//
-// Button evidence (A grade, 2026-12-14 marble recon + live A/B):
-//   * the game's own guide: "O:決定  X:返回" (SELECT-SCENARIO / SELECT-MODE screens)
-//   * KEYCODE_Z (CIRCLE only) confirmed START -> SELECT-SCENARIO on device
-//   * live A/B on dialogue: 5 rapid CIRCLE presses advanced several lines;
-//     5 rapid CROSS presses advanced ZERO lines (X is dead in dialogue - the earlier
-//     "X advances" impression was the box's AUTO-advance timer). The hold-based
-//     fast-forward therefore repeats CIRCLE, not CROSS (evidence-driven correction
-//     of the initial hold-CROSS design).
+// A resting finger never sends confirm. Speed changes are explicit wheel commands.
 // CUSA04712 HK/zh confirm = O (CIRCLE), cancel = X (CROSS): strict separation,
 // never both in one pulse (the old mapping pressed 0x2000|0x4000 together).
 // ===========================================================================
@@ -362,8 +352,6 @@ constexpr uint32_t kTriangle = 0x1000u, kCircle = 0x2000u, kCross = 0x4000u, kSq
 constexpr int kMaxTouches = 8;
 constexpr float kTapSlopPx = 40.0f;
 constexpr uint64_t kTapUs = 250 * 1000ull;
-constexpr uint64_t kLongPressUs = 400 * 1000ull;
-constexpr uint64_t kRepeatUs = 150 * 1000ull;
 constexpr uint32_t kPulseMs = 110;
 constexpr float kStepDp = 48.0f;
 
@@ -371,12 +359,10 @@ struct TouchPoint {
     int64_t id = -1;
     bool active = false;
     bool dragged = false;
-    bool long_press = false;
     float sx = 0, sy = 0;    // start (normalized)
     float lx = 0, ly = 0;    // last (normalized)
     float acc_x = 0, acc_y = 0; // px accumulated since the last direction step
     uint64_t down_us = 0;
-    uint64_t repeat_us = 0;
 };
 TouchPoint g_touches[kMaxTouches];
 int g_active_count = 0;
@@ -445,14 +431,13 @@ void TouchDown(int64_t id, float x, float y) {
     }
     TouchPoint* t = TouchSlot(id, true);
     if (!t) return;
+    if (t->active) return;
     t->active = true;
     t->dragged = false;
-    t->long_press = false;
     t->sx = t->lx = x;
     t->sy = t->ly = y;
     t->acc_x = t->acc_y = 0.0f;
     t->down_us = TouchNowUs();
-    t->repeat_us = t->down_us + kLongPressUs;
     ++g_active_count;
 }
 
@@ -499,7 +484,7 @@ void TouchMotion(int64_t id, float x, float y, float win_w, float win_h, float d
                 g_swipe_acc_x += next ? -sstep : sstep;
                 ps4_android_input_pulse_buttons(next ? PadMap::kR1 : PadMap::kL1, kPulseMs);
             }
-            return; // 双指期间不做单指方向步进/长按快进
+            return; // Two-finger gestures consume this motion.
         }
         if (n > 2) {
             TwoFingerReset();
@@ -512,7 +497,7 @@ void TouchMotion(int64_t id, float x, float y, float win_w, float win_h, float d
         t->dragged = true;
         g_group_dragged = true;
     }
-    if (t->long_press || !t->dragged) return; // hold = fast-forward only; taps never emit directions
+    if (!t->dragged) return;
     // "手指往哪划，光标往哪走": every kStepDp of dominant-axis travel pulses one step.
     const float step = kStepDp * (dp_scale > 0.1f ? dp_scale : 2.75f) *
                        ps4rt_gesture_step_mult;
@@ -546,7 +531,7 @@ void TouchUp(int64_t id, int win_w, int win_h) {
     t->active = false;
     --g_active_count;
     const uint64_t held_us = TouchNowUs() - t->down_us;
-    const bool is_tap = !t->dragged && !t->long_press && held_us <= kTapUs;
+    const bool is_tap = !t->dragged && held_us <= kTapUs;
     const float tap_x = t->lx;
     const float tap_y = t->ly;
     if (is_tap) ++g_group_taps;
@@ -564,25 +549,6 @@ void TouchUp(int64_t id, int win_w, int win_h) {
         g_group_taps = 0;
         g_group_dragged = false;
         TwoFingerReset();
-    }
-}
-
-// Called every pump tick: arms the >400ms hold and emits the fast-forward repeats
-// (a stationary finger produces no SDL motion events, so the timer lives here).
-// Repeats CIRCLE (the proven dialogue-advance key - see the header note), ~5/s.
-void TouchTick() {
-    const uint64_t now = TouchNowUs();
-    for (auto& t : g_touches) {
-        if (!t.active) continue;
-        if (!t.dragged && !t.long_press && now - t.down_us >= kLongPressUs) {
-            t.long_press = true;
-            t.repeat_us = now + kRepeatUs;
-            ps4_android_input_pulse_buttons(PadMap::kCircle, kPulseMs); // first fast-forward tick
-        }
-        if (t.long_press && now >= t.repeat_us) {
-            t.repeat_us = now + kRepeatUs;
-            ps4_android_input_pulse_buttons(PadMap::kCircle, kPulseMs);
-        }
     }
 }
 
@@ -679,7 +645,7 @@ bool WindowSDL::PollEvents() {
                 }
             }
         } else if (event.type == SDL_EVENT_FINGER_DOWN) {
-            // M2a gesture layer (see the TouchPoint block above): tap/drag/hold/multi-tap.
+            // M2a gesture layer (see the TouchPoint block above): tap/drag/multi-tap.
             TouchDown(event.tfinger.fingerID, event.tfinger.x, event.tfinger.y);
         } else if (event.type == SDL_EVENT_FINGER_MOTION) {
             int ww = 1, wh = 1;
@@ -691,6 +657,8 @@ bool WindowSDL::PollEvents() {
                    event.type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
                    event.type == SDL_EVENT_DID_ENTER_BACKGROUND) {
             TouchCancelAll();
+            if (event.type != SDL_EVENT_FINGER_CANCELED)
+                ps4_android_input_set_buttons(UINT32_MAX, 0);
         } else if (event.type == SDL_EVENT_FINGER_UP) {
             int ww = width, wh = height;
             SDL_GetWindowSizeInPixels(window, &ww, &wh);
@@ -708,6 +676,8 @@ bool WindowSDL::PollEvents() {
             else if (event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
                 ps4_android_input_set_buttons(PadMap::kR2, v > 0.5f);
         }
+        if (event.type == SDL_EVENT_GAMEPAD_REMOVED)
+            ps4_android_input_set_buttons(UINT32_MAX, 0);
         if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED)
             runtime_pad_devices_changed();
         Ps4RtSpeed::Handle(event, text_active || Ps4RtOverlay::CapturesInput());
@@ -782,7 +752,6 @@ bool WindowSDL::PollEvents() {
             break;
         }
     }
-    TouchTick(); // M2a: long-press fast-forward repeats (no SDL events while a finger rests)
     if (Ps4RtOverlay::CapturesInput()) Ps4RtSpeed::Reset();
     Ps4RtOverlay::UpdateCursor(window);
     return is_open;

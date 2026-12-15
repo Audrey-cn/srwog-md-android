@@ -314,7 +314,7 @@ JNIEXPORT void JNICALL Java_dev_wie_ps4recomp_MainActivity_nativeMarkSurfaceStal
  * 0x2000 CIRCLE, 0x4000 CROSS, 0x1000 TRIANGLE, 0x8000 SQUARE, 0x0008 OPTIONS,
  * 0x0400 L1, 0x0800 R1, 0x0100 L2, 0x0200 R2, 0x0010/0x0020/0x0040/0x0080 dpad. */
 extern void ps4_android_input_pulse_buttons(uint32_t mask, uint32_t duration_ms);
-extern void ps4_android_input_set_buttons(uint32_t mask, int down);
+extern void ps4_android_input_set_touch_buttons(uint32_t mask, int down);
 
 extern void ps4_android_input_set_left_stick(uint8_t x, uint8_t y);
 
@@ -333,7 +333,7 @@ JNIEXPORT void JNICALL Java_dev_wie_ps4recomp_MainActivity_nativePulseButton(
 JNIEXPORT void JNICALL Java_dev_wie_ps4recomp_MainActivity_nativeSetButton(
     JNIEnv *env, jclass clazz, jint mask, jboolean down) {
     (void)env; (void)clazz;
-    ps4_android_input_set_buttons((uint32_t)mask, down ? 1 : 0);
+    ps4_android_input_set_touch_buttons((uint32_t)mask, down ? 1 : 0);
 }
 
 /* M3 (2026-12-14) 画面比例实时热切换 -> Ps4RtGraphics::DisplayScaleMode

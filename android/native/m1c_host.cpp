@@ -59,6 +59,7 @@
 #include "ps4_metal_screen.h"
 // M4 Stage2 (20261214): ps4_vblank_speed() drives the 2x frame-drop + [SPEED] proof log.
 #include "ps4_vblank_clock.h"
+#include "ps4_present_queue.h"
 
 namespace Vulkan {
 struct AndroidGpuTierInfo {
@@ -104,6 +105,8 @@ std::mutex g_presenter_mutex;      // serialises Presenter use (main thread blan
 std::atomic<bool> g_host_ready{false};
 std::atomic<bool> g_window_open{true};
 std::atomic<bool> g_first_flip{false};
+std::atomic<int> g_guest_flip_rate{-1};
+std::atomic<int> g_guest_flip_mode{-1};
 std::atomic<uint64_t> g_submits{0};
 std::atomic<uint64_t> g_draw_packets{0};
 std::atomic<uint64_t> g_flips{0};
@@ -782,7 +785,9 @@ extern "C" int ps4_gnm_metal_present(GuestContext *ctx, uint64_t addr, uint32_t 
     if ((n % 120) == 0) {
         using namespace std::chrono;
         static steady_clock::time_point last_t = steady_clock::now();
-        static uint64_t last_n = 0;
+        static uint64_t last_n = 0, last_guest_ns = 0, last_tsc = 0;
+        const uint64_t guest_ns = ps4_vblank_now_ns();
+        const uint64_t tsc = recomp_rdtsc();
         const steady_clock::time_point now = steady_clock::now();
         const double dt = duration<double>(now - last_t).count();
         if (last_n && dt > 0.0) {
@@ -792,14 +797,18 @@ extern "C" int ps4_gnm_metal_present(GuestContext *ctx, uint64_t addr, uint32_t 
             const double avg_prep = s_prof_prep_us.exchange(0) / (1000.0 * wcnt);
             const double avg_pres = s_prof_pres_us.exchange(0) / (1000.0 * wcnt);
             M1C_ALWAYS("[SPEED] mult=%u flips=%llu window=%llu in %.3fs = %.1f fps "
-                       "(vblanks=%llu drops=%llu) [ms guest=%.1f wait=%.1f prep=%.1f pres=%.1f]",
+                       "(vblanks=%llu drops=%llu) [ms guest=%.1f wait=%.1f prep=%.1f pres=%.1f] "
+                       "clock=%.3fx tsc=%.3fx",
                        ps4_vblank_speed(), (unsigned long long)n, (unsigned long long)wcnt, dt,
                        (double)wcnt / dt, (unsigned long long)ps4_videoout_debug_vblanks(),
                        (unsigned long long)s_speed_drops.load(), avg_guest, avg_wait, avg_prep,
-                       avg_pres);
+                       avg_pres, (guest_ns - last_guest_ns) / (1e9 * dt),
+                       (tsc - last_tsc) / (RECOMP_TSC_FREQ * dt));
         }
         last_t = now;
         last_n = n;
+        last_guest_ns = guest_ns;
+        last_tsc = tsc;
     }
     if (n > 8 && ps4_vblank_speed() > 1 && (((n & 1u) == 1u) || !g_presenter->HasFreeFrame())) {
         // M5 2x odd-flip pacing (隔帧呈现): MUST flush Liverpool + Rasterizer draw_scheduler so
@@ -865,9 +874,9 @@ extern "C" int ps4_gnm_metal_present(GuestContext *ctx, uint64_t addr, uint32_t 
         s_prof_pres_us.fetch_add(
             (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(t3 - t2).count(),
             std::memory_order_relaxed);
-        s_prev_flip_end = t3;
     }
     if (!frame) {
+        s_prev_flip_end = std::chrono::steady_clock::now();
         // PrepareFrame failed (swapchain/device issue): fall back to the CPU present path
         // instead of completing a flip nobody displayed.
         g_first_flip.store(false);
@@ -875,6 +884,22 @@ extern "C" int ps4_gnm_metal_present(GuestContext *ctx, uint64_t addr, uint32_t 
                    (unsigned long long)addr);
         return 0;
     }
+
+    // A 120 Hz panel may return from Present before the guest's 60/30/20 Hz
+    // interval. Pace completion on guest time, outside the presenter lock.
+    // A late frame resets the deadline, so there is no catch-up burst.
+    static thread_local ps4_flip_pacer pacer{};
+    const int rate = g_guest_flip_rate.load(std::memory_order_relaxed);
+    const int mode = g_guest_flip_mode.load(std::memory_order_relaxed);
+    if (rate >= 0 && mode == PS4_FLIP_MODE_VSYNC && ps4_vblank_speed() == 1) {
+        pacer.late_now = true;
+        const auto plan = ps4_flip_pacer_plan(&pacer, PS4_PRESENT_VSYNC, rate, mode,
+            ps4_display_info{0.0, true}, ps4_vblank_now_ns());
+        if (plan.not_before_ns) ps4_vblank_wait_until_ns(plan.not_before_ns);
+    } else {
+        pacer.has_last = false;
+    }
+    s_prev_flip_end = std::chrono::steady_clock::now();
 
     // Completion: the flip label + pending-flip bookkeeping (ps4_videoout.c lock_flip_label /
     // complete_flip), i.e. on_reached (CP reached flip) then on_done (GPU executed it).
@@ -973,7 +998,13 @@ extern "C" int ps4_metal_screen_present_frame(const void *pixels, size_t pitch, 
 }
 
 extern "C" void ps4_metal_screen_set_gamma(float gamma) { (void)gamma; }
-extern "C" void ps4_metal_screen_set_guest_flip_rate(int flip_rate) { (void)flip_rate; }
-extern "C" void ps4_metal_screen_set_guest_flip_mode(int flip_mode) { (void)flip_mode; }
+extern "C" void ps4_metal_screen_set_guest_flip_rate(int flip_rate) {
+    if (g_guest_flip_rate.exchange(flip_rate) != flip_rate)
+        M1C_ALWAYS("VideoOut requested flip rate=%d", flip_rate);
+}
+extern "C" void ps4_metal_screen_set_guest_flip_mode(int flip_mode) {
+    if (g_guest_flip_mode.exchange(flip_mode) != flip_mode)
+        M1C_ALWAYS("VideoOut requested flip mode=%d", flip_mode);
+}
 extern "C" void ps4_metal_screen_set_hold_depth(int display_buffers) { (void)display_buffers; }
 extern "C" void ps4_metal_screen_destroy(void) { M1C_ALWAYS("screen destroy"); }
