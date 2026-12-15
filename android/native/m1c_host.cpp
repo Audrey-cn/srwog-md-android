@@ -790,7 +790,14 @@ extern "C" int ps4_gnm_metal_present(GuestContext *ctx, uint64_t addr, uint32_t 
         const uint64_t tsc = recomp_rdtsc();
         const steady_clock::time_point now = steady_clock::now();
         const double dt = duration<double>(now - last_t).count();
-        if (last_n && dt > 0.0) {
+        if (!last_n) {
+            // The first sample establishes the clock baseline. Drop the warm-up
+            // totals too, or the first 120-flip average includes two windows.
+            s_prof_guest_us.exchange(0);
+            s_prof_wait_us.exchange(0);
+            s_prof_prep_us.exchange(0);
+            s_prof_pres_us.exchange(0);
+        } else if (dt > 0.0) {
             const uint64_t wcnt = n - last_n;
             const double avg_guest = s_prof_guest_us.exchange(0) / (1000.0 * wcnt);
             const double avg_wait = s_prof_wait_us.exchange(0) / (1000.0 * wcnt);

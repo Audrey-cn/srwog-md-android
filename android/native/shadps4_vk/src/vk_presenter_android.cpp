@@ -40,6 +40,7 @@
 
 #include <miniz.h>
 
+#include <android/log.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -731,13 +732,13 @@ void Presenter::PresentLoadingFrame() {
 }
 
 void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
-    const bool capture_performance = Ps4RtPerformanceProbe::Active() && !is_reusing_frame && is_game_frame;
-    const auto performance_start = capture_performance ? std::chrono::steady_clock::now()
-                                                       : std::chrono::steady_clock::time_point{};
+    const bool measure_frame = !is_reusing_frame && is_game_frame;
+    const bool capture_performance = measure_frame && Ps4RtPerformanceProbe::Active();
     Ps4RtPerformanceProbe::PresentTiming timing{};
-    auto checkpoint = performance_start;
+    auto checkpoint = measure_frame ? std::chrono::steady_clock::now()
+                                    : std::chrono::steady_clock::time_point{};
     const auto measure = [&](std::uint64_t& value) {
-        if (!capture_performance) return;
+        if (!measure_frame) return;
         const auto now = std::chrono::steady_clock::now();
         value = std::chrono::duration_cast<std::chrono::nanoseconds>(now-checkpoint).count();
         checkpoint = now;
@@ -1039,8 +1040,28 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     if (!is_reusing_frame && is_game_frame) {
         DebugState.IncFlipFrameNum();
     }
-    if (capture_performance) {
+    // CPU elapsed time, including driver waits. Keep these separate from GPU
+    // execution time and from the guest flip limiter outside Present().
+    if (measure_frame) {
         measure(timing.retire_ns);
+        static thread_local Ps4RtPerformanceProbe::PresentTiming sum{};
+        static thread_local unsigned frames = 0;
+        sum.acquire_ns += timing.acquire_ns;
+        sum.compose_ns += timing.compose_ns;
+        sum.submit_ns += timing.submit_ns;
+        sum.present_ns += timing.present_ns;
+        if (++frames == 120) {
+            const double ms = 1e-6 / frames;
+            __android_log_print(ANDROID_LOG_INFO, "M1C_TRACE",
+                                "[PRESENT] frames=%u avg_ms acquire=%.2f compose=%.2f "
+                                "submit=%.2f present=%.2f",
+                                frames, sum.acquire_ns * ms, sum.compose_ns * ms,
+                                sum.submit_ns * ms, sum.present_ns * ms);
+            sum = {};
+            frames = 0;
+        }
+    }
+    if (capture_performance) {
         timing.total_ns = timing.acquire_ns + timing.compose_ns + timing.submit_ns +
                           timing.present_ns + timing.retire_ns;
         Ps4RtPerformanceProbe::RecordFrame(timing);

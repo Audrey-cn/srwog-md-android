@@ -124,8 +124,11 @@ bool SceneTargets::SetSize(SceneResolution::Size next) {
 }
 
 void SceneTargets::Observe(VideoCore::ImageId id) {
-    const auto* image=lookup(id,0);
-    if(image && Eligible(*image) && observed.size()<256) observed.try_emplace(image->image_uid,id);
+    if (observed.size() >= 256) return;
+    const auto* image = lookup(id, 0);
+    if (image && !observed.contains(image->image_uid) && Eligible(*image)) {
+        observed.try_emplace(image->image_uid, id);
+    }
 }
 
 bool SceneTargets::TrySetSize(SceneResolution::Size next) {

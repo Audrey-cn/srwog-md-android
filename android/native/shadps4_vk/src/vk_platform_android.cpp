@@ -729,13 +729,7 @@ AndroidGpuTierInfo DetectAndroidGpuTier() {
             info.default_af = info.af_supported ? std::min(8, static_cast<int>(info.max_af)) : 0;
 
             const int adreno_series = ExtractAdrenoSeries(info.device_name);
-            if (loader.turnip && adreno_series == 840) {
-                // Avoid the long present stalls observed in battle. User overrides still win.
-                info.tier_name = "TURNIP_840_720P";
-                info.default_scale_h = 720;
-                info.default_cas = 0.0f;
-            } else if (adreno_series >= 800 || properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
-                // Other flagship devices retain the native scene setting.
+            if (adreno_series >= 800 || properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
                 info.tier_name = "FLAGSHIP_1080P";
                 info.default_scale_h = 1080;
                 info.default_cas = 0.0f;
