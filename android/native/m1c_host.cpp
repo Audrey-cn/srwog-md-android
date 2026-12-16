@@ -22,6 +22,8 @@
 // (every 600) summaries; the first-N events always log.
 
 #include <android/log.h>
+#include <jni.h>
+#include "shadps4_vk/include/android_shader_cache.h"
 
 #include <array>
 #include <atomic>
@@ -322,11 +324,20 @@ void m1c_pump(void *) {
 
 // Keep a short local history even when Android rotates logcat. The heartbeat
 // thread handles file I/O, never the render thread or the onPause callback.
-using History = std::array<std::array<char, 384>, 48>;
+using History = std::array<std::array<char, 448>, 48>;
 History g_history{};
 std::mutex g_history_mutex;
 size_t g_history_count{};
-std::string g_history_path;
+std::string g_history_path, g_shader_log;
+struct CompilerSample {
+    uint64_t driver_ns{}, spirv_ns{};
+    uint32_t graphics{}, spirv{};
+    void Read() {
+        ps4_vk_pipeline_cache_stats(&driver_ns, &graphics, &spirv_ns, &spirv);
+    }
+};
+CompilerSample g_previous;
+std::atomic<bool> g_cache_snapshot{};
 
 void save_frame_history() {
     static size_t saved = 0;
@@ -361,6 +372,10 @@ void m1c_heartbeat() {
     while (g_host_ready.load(std::memory_order_acquire) && g_window_open.load()) {
         SDL_Delay(2000);
         if (ps4_android_lifecycle_is_background()) save_frame_history();
+        if (g_cache_snapshot.exchange(false)) {
+            if (!AndroidShaders::Log(g_shader_log, "pause", AndroidShaders::startup))
+                M1C_ALWAYS("cache diagnostics: pause write failed");
+        }
         Snap s{g_flips.load(),        g_submits.load(),
                g_draw_packets.load(), g_compute_submits.load(),
                g_eop_wakes.load(),    g_texture_uploads.load(),
@@ -401,16 +416,26 @@ void m1c_heartbeat() {
 
 } // namespace
 
-// Called from the texture-cache work copy (src/texture_cache_android.cpp RefreshImage)
-// so M1C_TRACE can report texture-upload volume without a new work copy of pipeline code.
-// Shader compile success/failure is read from the existing logcat PS4RT_GPU sink
-// (src/log_android.cpp) — no extra counter is invented here.
+extern "C" JNIEXPORT jlong JNICALL
+Java_dev_wie_ps4recomp_MainActivity_nativeShaderWarmup(JNIEnv*, jclass) {
+    return AndroidShaders::startup.progress.load(std::memory_order_relaxed);
+}
+
+// Totals since the previous sample, including work on compiler threads.
+// These durations can overlap frame execution and are not GPU stall times.
 extern "C" void m1c_note_present_window(const char* stats) {
     std::lock_guard lk(g_history_mutex);
+    CompilerSample now;
+    now.Read();
     auto& row = g_history[g_history_count++ % g_history.size()];
-    std::snprintf(row.data(), row.size(), "[PRESENT] flip=%llu scene=%d mult=%u rate=%d %s",
+    std::snprintf(row.data(), row.size(),
+                  "[PRESENT] flip=%llu scene=%d mult=%u rate=%d %s "
+                  "spv=%u emit_ms=%.3f gfx=%u driver_ms=%.3f time=%lld",
                   (unsigned long long)g_flips.load(), g_scene_state.load(), ps4_vblank_speed(),
-                  g_guest_flip_rate.load(), stats);
+                  g_guest_flip_rate.load(), stats, now.spirv - g_previous.spirv,
+                  (now.spirv_ns - g_previous.spirv_ns) / 1e6, now.graphics - g_previous.graphics,
+                  (now.driver_ns - g_previous.driver_ns) / 1e6, (long long)std::time(nullptr));
+    g_previous = now;
     __android_log_print(ANDROID_LOG_INFO, kTag, "%s", row.data());
 }
 
@@ -485,6 +510,9 @@ extern "C" int m1c_guest_main(int argc, char **argv, const char *base) {
                     setenv("PS4RT_FSR1", p + 5, 1);
                 } else if (std::strncmp(p, "vsync=", 6) == 0) {
                     setenv("PS4RT_VSYNC", p + 6, 1);
+                } else if (std::strcmp(p, "shader_warmup=0") == 0 ||
+                           std::strcmp(p, "shader_warmup=1") == 0) {
+                    setenv("PS4RT_SHADER_WARMUP", p + 14, 1);
                 } else if (std::strncmp(p, "async_present=", 14) == 0) {
                     setenv("PS4RT_ASYNC_PRESENT", p + 14, 1);
                 } else if (std::strncmp(p, "vtx_throttle=", 13) == 0) {
@@ -605,6 +633,10 @@ extern "C" int m1c_guest_main(int argc, char **argv, const char *base) {
             [](const PendingPresentation& job) { present_frame(job, true); });
     }
     g_history_path = std::string(base) + "/frame-times.log";
+    g_shader_log = std::string(base) + "/shader-cache.log";
+    if (!AndroidShaders::Log(g_shader_log, "start", AndroidShaders::startup))
+        M1C_ALWAYS("cache diagnostics: startup write failed");
+    g_previous.Read();
     g_host_ready.store(true);
     M1C_ALWAYS("GPU host ready; starting guest (%s)", base);
     std::thread(m1c_heartbeat).detach(); // M1d stall watchdog (AGENTS.md §7.4.2)
@@ -1029,6 +1061,7 @@ extern "C" void m1c_on_will_enter_background(void) {
     }
     g_presenter->DropSwapchainSurface();
     ps4_vk_pipeline_cache_flush();
+    g_cache_snapshot.store(true);
     M1C_ALWAYS("bg-drop: swapchain surface dropped + pipeline cache flushed at WILL_ENTER_BACKGROUND");
 }
 

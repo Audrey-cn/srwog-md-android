@@ -25,6 +25,8 @@
 #include <unordered_set>
 #include <xxhash.h>
 #include "ps4rt_threads.h"
+#include "android_shader_cache.h"
+#include "android_pipeline_header.h"
 #include "ps4rt_gpu_workarounds.h"
 
 #include "common/hash.h"
@@ -341,18 +343,22 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(PipelineSelection& se
 extern "C" int ps4_vk_is_turnip_active();
 
 namespace {
-struct AndroidDiskHeader {
-    u32 magic;
-    u32 version;
-    u32 vendor_id;
-    u32 device_id;
-    u32 driver_version;
-    u32 driver_id;
-    u32 is_turnip;
-    u8 uuid[VK_UUID_SIZE];
-    u64 data_size;
-    u64 data_xxh3;
-};
+using AndroidDiskHeader = AndroidShaders::DiskHeader;
+static_assert(VK_UUID_SIZE == sizeof(AndroidDiskHeader::uuid));
+
+AndroidDiskHeader DeviceHeader(const Instance& instance) {
+    AndroidDiskHeader hdr{};
+    hdr.magic = 0x43504B56u;
+    hdr.version = 2u;
+    hdr.vendor_id = instance.GetVendorID();
+    hdr.device_id = instance.GetDeviceID();
+    hdr.driver_version = instance.GetDriverVersion();
+    hdr.driver_id = static_cast<u32>(instance.GetDriverID());
+    hdr.is_turnip = static_cast<u32>(ps4_vk_is_turnip_active());
+    const auto uuid = instance.GetPipelineCacheUUID();
+    std::memcpy(hdr.uuid, uuid.data(), VK_UUID_SIZE);
+    return hdr;
+}
 
 std::mutex g_disk_cache_mutex;
 std::atomic<u32> g_last_saved_built_pipelines{0};
@@ -407,16 +413,7 @@ void SaveDiskPipelineCacheLocked(const Instance& instance, vk::PipelineCache cac
     const auto file = dir / "vk_pipeline_cache.bin";
     const auto tmp = dir / "vk_pipeline_cache.bin.tmp";
 
-    AndroidDiskHeader hdr{};
-    hdr.magic = 0x43504B56u;
-    hdr.version = 2u;
-    hdr.vendor_id = instance.GetVendorID();
-    hdr.device_id = instance.GetDeviceID();
-    hdr.driver_version = instance.GetDriverVersion();
-    hdr.driver_id = static_cast<u32>(instance.GetDriverID());
-    hdr.is_turnip = static_cast<u32>(ps4_vk_is_turnip_active());
-    const auto uuid = instance.GetPipelineCacheUUID();
-    std::memcpy(hdr.uuid, uuid.data(), VK_UUID_SIZE);
+    auto hdr = DeviceHeader(instance);
     hdr.data_size = static_cast<u64>(data.size());
     hdr.data_xxh3 = data_xxh3;
 
@@ -538,7 +535,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
             return {};
         }
         const auto file_size = in.tellg();
-        if (file_size < static_cast<std::streamoff>(sizeof(AndroidDiskHeader)) ||
+        if (file_size < static_cast<std::streamoff>(sizeof(AndroidShaders::LegacyHeader)) ||
             file_size > static_cast<std::streamoff>(64 * 1024 * 1024)) {
             LOG_WARNING(Render_Vulkan, "VkPipelineCache INVALIDATED: bad file size {} at {}",
                         static_cast<long long>(file_size), path.string());
@@ -546,25 +543,14 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         }
         in.seekg(0);
         AndroidDiskHeader hdr{};
-        if (!in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))) {
-            return {};
-        }
-        const auto expected_uuid = instance.GetPipelineCacheUUID();
-        const u32 expected_driver_id = static_cast<u32>(instance.GetDriverID());
-        const u32 expected_turnip = static_cast<u32>(ps4_vk_is_turnip_active());
-        if (hdr.magic != 0x43504B56u || hdr.version != 2u ||
-            hdr.vendor_id != instance.GetVendorID() || hdr.device_id != instance.GetDeviceID() ||
-            hdr.driver_version != instance.GetDriverVersion() ||
-            hdr.driver_id != expected_driver_id || hdr.is_turnip != expected_turnip ||
-            std::memcmp(hdr.uuid, expected_uuid.data(), VK_UUID_SIZE) != 0 ||
-            hdr.data_size == 0 ||
-            static_cast<u64>(file_size) != sizeof(AndroidDiskHeader) + hdr.data_size) {
+        const auto expected = DeviceHeader(instance);
+        if (!AndroidShaders::ReadHeader(in, static_cast<u64>(file_size), expected,
+                                        VK_DRIVER_ID_MESA_TURNIP, hdr)) {
             LOG_WARNING(Render_Vulkan,
-                        "VkPipelineCache INVALIDATED (mismatch vendor=0x{:x}/0x{:x} "
-                        "device=0x{:x}/0x{:x} driver=0x{:x}/0x{:x} id={}/{} turnip={}/{}) -> rebuilding",
-                        hdr.vendor_id, instance.GetVendorID(), hdr.device_id,
-                        instance.GetDeviceID(), hdr.driver_version, instance.GetDriverVersion(),
-                        hdr.driver_id, expected_driver_id, hdr.is_turnip, expected_turnip);
+                        "VkPipelineCache INVALIDATED: incompatible header (version={} "
+                        "vendor=0x{:x} device=0x{:x} driver=0x{:x} id={} turnip={})",
+                        hdr.version, expected.vendor_id, expected.device_id,
+                        expected.driver_version, expected.driver_id, expected.is_turnip);
             return {};
         }
         std::vector<u8> payload(static_cast<size_t>(hdr.data_size));
@@ -576,6 +562,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
             LOG_WARNING(Render_Vulkan, "VkPipelineCache INVALIDATED: XXH3 mismatch -> rebuilding");
             return {};
         }
+        AndroidShaders::startup.seed_version = hdr.version;
         g_last_saved_bytes.store(payload.size(), std::memory_order_relaxed);
         g_last_saved_xxh3.store(actual_xxh3, std::memory_order_relaxed);
         LOG_INFO(Render_Vulkan,
@@ -595,11 +582,15 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                     "VkPipelineCache driver rejected cached blob ({}) -> rebuilding empty",
                     vk::to_string(cache_result));
         auto [retry_res, retry_cache] = instance.GetDevice().createPipelineCacheUnique({});
+        AndroidShaders::startup.seed_version = 0;
+        cache_ci.initialDataSize = 0;
+        g_last_saved_bytes.store(0, std::memory_order_relaxed);
         cache_result = retry_res;
         cache = std::move(retry_cache);
     }
     ASSERT_MSG(cache_result == vk::Result::eSuccess, "Failed to create pipeline cache: {}",
                vk::to_string(cache_result));
+    AndroidShaders::startup.seed_bytes = cache_ci.initialDataSize;
     pipeline_cache = std::move(cache);
     // ps4rt: the compiler threads always exist; the in-game menu switches async compilation live
     // (Ps4RtSettings::async_shaders, PS4RT_ASYNC_SHADERS at start).
@@ -643,6 +634,10 @@ PipelineCache::~PipelineCache() {
 // ps4rt: shader/pipeline compile time on the GPU thread, reported by PS4RT_FRAME_STATS.
 std::atomic<u64> g_ps4rt_compile_ns;
 std::atomic<u32> g_ps4rt_compiles;
+// The upstream compile timer also wraps pipeline creation and excludes worker
+// emissions. Count actual SPIR-V generation separately on both paths.
+std::atomic<u64> g_spirv_ns{};
+std::atomic<u32> g_spirv_count{};
 std::atomic<u64> g_ps4rt_capture_ns, g_ps4rt_async_ns, g_ps4rt_compile_wait_ns;
 std::atomic<u64> g_ps4rt_snapshot_ns, g_ps4rt_guest_wait_ns;
 std::atomic<u32> g_ps4rt_pool_reuses;
@@ -737,10 +732,11 @@ bool PipelineCache::QueueShader(Program& program, HwStage stage, SwStage l_stage
     const bool queued = build->job.Start(*compiler, [this, build] {
         PhaseTimer compile{g_ps4rt_async_ns};
         Shader::Gcn::ScopedFetchShaderSnapshot snapshot{build->fetch};
+        PhaseTimer emit{g_spirv_ns};
         auto spv = Shader::Backend::SPIRV::EmitSPIRV(profile, build->runtime, *build->ir,
                                                     build->binding);
-        ;
-        ;
+        emit.Stop();
+        ++g_spirv_count;
         auto patch = GetShaderPatch(build->info.pgm_hash, build->info.hw_stage,
                                     build->permutation, "spv");
         build->module = CompileSPV(patch && EmulatorSettings.IsPatchShaders() ? *patch : spv,
@@ -871,6 +867,12 @@ void PipelineCache::SeedWorkerCaches() {
 }
 
 void PipelineCache::ReportCompilerStats() {
+    // The warm-up callback reports attempts, including stale keys. Only count
+    // the actual published handles, after all warm-up jobs have joined.
+    if (AndroidShaders::startup.progress.load(std::memory_order_relaxed) >= 0) {
+        AndroidShaders::startup.ready = static_cast<u32>(
+            graphics_pipelines.size() + compute_pipelines.size());
+    }
     if (compiler) {
         std::printf("Compiler stats: capture queue %zu, compile queue %zu; queue waits: capture "
                     "%.1f ms, compile %.1f ms; pools retained %zu, reused %u\n",
@@ -1373,8 +1375,10 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
     CompileTimer timer;
 
     const auto ir_program = Shader::TranslateProgram(code, pools, info, runtime_info, profile);
+    PhaseTimer emit{g_spirv_ns};
     auto spv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir_program, binding);
-    ;
+    emit.Stop();
+    ++g_spirv_count;
 
     vk::ShaderModule module;
 
@@ -1630,6 +1634,6 @@ extern "C" void ps4_vk_pipeline_cache_stats(uint64_t* driver_ns, uint32_t* built
                                             uint64_t* compile_ns, uint32_t* compiles) {
     if (driver_ns) *driver_ns = Vulkan::g_ps4rt_pipeline_driver_ns.load(std::memory_order_relaxed);
     if (built) *built = Vulkan::g_ps4rt_pipelines_built.load(std::memory_order_relaxed);
-    if (compile_ns) *compile_ns = Vulkan::g_ps4rt_compile_ns.load(std::memory_order_relaxed);
-    if (compiles) *compiles = Vulkan::g_ps4rt_compiles.load(std::memory_order_relaxed);
+    if (compile_ns) *compile_ns = Vulkan::g_spirv_ns.load(std::memory_order_relaxed);
+    if (compiles) *compiles = Vulkan::g_spirv_count.load(std::memory_order_relaxed);
 }

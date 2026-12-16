@@ -104,6 +104,13 @@ Use a Vulkan-capable ARM64 device running Android 8.0 or later. Supply your own 
 - `app0/`와 같은 위치에 파일을 만들고 위 설정 중 하나를 한 줄로 입력한 뒤 게임을 다시 시작하세요.
 - Put this file next to `app0/`, enter one of the settings above on a single line and restart the game.
 
+### 着色器预热 · シェーダーの事前準備 · 셰이더 사전 준비 · Shader warm-up
+
+- 每次冷启动时，游戏会先加载本机已记录且兼容的着色器和管线。进度只统计已知管线。首次遇到的新场景或特效仍可能需要编译。在 `render_scale.txt` 中单独添加一行 `shader_warmup=0` 并重启，可恢复按需或后台加载。
+- コールドスタート時に、端末に保存された互換性のあるシェーダーとパイプラインを事前に読み込みます。進捗は記録済みのパイプラインのみが対象です。初めて見る場面やエフェクトではコンパイルが発生することがあります。`render_scale.txt` に `shader_warmup=0` を 1 行追加して再起動すると、必要時またはバックグラウンドでの読み込みに戻ります。
+- 앱을 새로 실행할 때 기기에 저장된 호환 셰이더와 파이프라인을 미리 불러옵니다. 진행률은 기록된 파이프라인만 기준으로 합니다. 처음 보는 장면이나 효과는 추가 컴파일이 필요할 수 있습니다. `render_scale.txt`에 `shader_warmup=0`을 한 줄 추가하고 다시 실행하면 필요할 때 또는 백그라운드에서 불러옵니다.
+- Each cold start preloads compatible shaders and pipelines recorded on this device. Progress covers known pipelines only. New scenes or effects may still trigger compilation. To restore on-demand or background loading, add `shader_warmup=0` on its own line in `render_scale.txt` and restart.
+
 ### 异步呈现 · 非同期表示 · 비동기 화면 표시 · Asynchronous presentation
 
 - Turnip + Adreno 840 在常速垂直同步模式下默认启用异步呈现，最多一帧在途。若遇到显示异常，可在 `render_scale.txt` 中另起一行写入 `async_present=0`，重启后恢复同步呈现。删除该行即可恢复默认设置。

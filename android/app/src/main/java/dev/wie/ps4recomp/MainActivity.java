@@ -85,6 +85,7 @@ public class MainActivity extends SDLActivity {
     private static native void nativeSetSpeedMultiplier(int mult);
     // M5: 3-state engine scene classifier (0=hidden/movie/title, 1=gameplay map, 2=3D battle).
     private static native int nativeGetSceneState();
+    private static native long nativeShaderWarmup();
 
     private static final int SCENE_HIDDEN       = 0;
     private static final int SCENE_GAMEPLAY_MAP = 1;
@@ -189,9 +190,45 @@ public class MainActivity extends SDLActivity {
             applyAnchorState(true);
         }
     };
+    private boolean warmupFinished;
+    private TextView warmupBadge;
+    private long warmupStarted;
+
+    private void updateWarmupBadge() {
+        if (warmupFinished) return;
+        long progress;
+        try {
+            progress = nativeShaderWarmup();
+        } catch (UnsatisfiedLinkError unavailable) {
+            progress = -1;
+        }
+        if (progress < 0) {
+            warmupFinished = true;
+            if (warmupBadge != null) {
+                overlayRoot.removeView(warmupBadge);
+                warmupBadge = null;
+            }
+            return;
+        }
+        long total = progress >>> 32;
+        if (total == 0) return;
+        long now = SystemClock.uptimeMillis();
+        if (warmupStarted == 0) warmupStarted = now;
+        if (now - warmupStarted < 200) return;
+        if (warmupBadge == null) {
+            warmupBadge = newStatusBadge();
+            warmupBadge.setPadding(dp(20), dp(16), dp(20), dp(16));
+            overlayRoot.addView(warmupBadge, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(64), Gravity.CENTER));
+            warmupBadge.setVisibility(View.VISIBLE);
+        }
+        warmupBadge.setText("正在准备着色器管线  " + (progress & 0xffffffffL) + " / " + total);
+    }
+
     private final Runnable scenePollTask = new Runnable() {
         @Override
         public void run() {
+            updateWarmupBadge();
             savePicker.sync();
             int nextState = SCENE_GAMEPLAY_MAP;
             try {
