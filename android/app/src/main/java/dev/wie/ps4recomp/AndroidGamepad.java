@@ -147,10 +147,24 @@ final class AndroidGamepad implements InputManager.InputDeviceListener {
         return true;
     }
 
+    private final State virtual = new State();
+
+    void virtualInput(int keys, float lx, float ly, float rx, float ry, float l2, float r2) {
+        virtual.keys = keys;
+        virtual.lx = lx;
+        virtual.ly = ly;
+        virtual.rx = rx;
+        virtual.ry = ry;
+        virtual.l2 = l2;
+        virtual.r2 = r2;
+        publish();
+    }
+
     // Composite controllers can deliver keys and axes on separate Android IDs.
     private void publish() {
-        int buttons = 0;
-        float lx = 0, ly = 0, rx = 0, ry = 0, l2 = 0, r2 = 0;
+        int buttons = virtual.keys;
+        float lx = virtual.lx, ly = virtual.ly, rx = virtual.rx, ry = virtual.ry;
+        float l2 = virtual.l2, r2 = virtual.r2;
         for (int i = 0; i < devices.size(); ++i) {
             State s = devices.valueAt(i);
             buttons |= s.keys | s.hat;

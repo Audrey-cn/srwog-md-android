@@ -7,6 +7,7 @@ import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.PixelCopy;
 import android.view.SurfaceView;
+import java.util.function.BooleanSupplier;
 
 /** Routes a single gesture to the game or SDL, never both. All callbacks run on the UI thread. */
 final class TacticalInput {
@@ -14,6 +15,11 @@ final class TacticalInput {
 
     private static final int UP = 0x10, RIGHT = 0x20, DOWN = 0x40, LEFT = 0x80;
     private static final int CIRCLE = 0x2000, CROSS = 0x4000, TRIANGLE = 0x1000;
+    private static final int FAST_FORWARD = 0x0800 | CIRCLE; // R1 + Circle
+    private final BooleanSupplier inBattle;
+    private boolean checkingHold, fastForward, suppressContact;
+    private final Runnable holdCheck = this::checkHold;
+    private final Runnable renewHold = this::renewHold;
     private final Handler ui;
     private final Pad pad;
     private final SurfaceView surface;
@@ -38,13 +44,41 @@ final class TacticalInput {
     private final Runnable timeout = this::timeout;
     private final Runnable resample = () -> sample(20);
 
-    TacticalInput(SurfaceView surface, Handler ui, Pad pad, FloatingStick.Sink sink) {
+    TacticalInput(SurfaceView surface, Handler ui, Pad pad, FloatingStick.Sink sink,
+                  BooleanSupplier inBattle) {
+        this.inBattle = inBattle;
         this.surface = surface;
         this.ui = ui;
         this.pad = pad;
         float density = surface.getResources().getDisplayMetrics().density;
         stick = new FloatingStick(density, sink);
         taps = new TapSequence(density);
+    }
+
+    private void checkHold() {
+        if (down == null || up != null || forwarding || stick.dragged()) return;
+        if (inBattle.getAsBoolean()) {
+            renewHold();
+        } else {
+            // Story conversations can appear over a 2D map. Probe once, only
+            // after the tap window, without polling the surface on every frame.
+            checkingHold = true;
+            sample(20);
+        }
+    }
+
+    private void renewHold() {
+        fastForward = true;
+        pad.set(FAST_FORWARD, true);
+        ui.postDelayed(renewHold, 100);
+    }
+
+    private void endHold() {
+        ui.removeCallbacks(holdCheck);
+        ui.removeCallbacks(renewHold);
+        checkingHold = false;
+        if (fastForward) pad.set(FAST_FORWARD, false);
+        fastForward = false;
     }
 
     private void releaseKey() {
@@ -88,6 +122,8 @@ final class TacticalInput {
     }
 
     private void forget() {
+        endHold();
+        suppressContact = false;
         ++generation;
         ui.removeCallbacks(singleTimeout);
         pending = NO_ACTION;
@@ -132,6 +168,11 @@ final class TacticalInput {
                     return;
                 }
                 image.getPixels(target.pixels, 0, TouchTarget.W, 0, 0, TouchTarget.W, TouchTarget.H);
+                if (checkingHold) {
+                    checkingHold = false;
+                    if (target.dialogueFrame()) renewHold();
+                    return;
+                }
                 if (confirmTile) {
                     // The map may have scrolled, an event may have started or the
                     // cursor may be blocked. Do not confirm an unrelated selection.
@@ -288,6 +329,7 @@ final class TacticalInput {
             if (margin) return false; // The handle still owns inward swipes.
             down = MotionEvent.obtain(event);
             stick.begin(event.getRawX(), event.getRawY());
+            ui.postAtTime(holdCheck, event.getEventTime() + FloatingStick.TAP_MS);
             return true;
         }
         if (down == null) return false;
@@ -295,8 +337,19 @@ final class TacticalInput {
             cancel();
             return true;
         }
+        if (suppressContact) {
+            if (action == MotionEvent.ACTION_UP) forget();
+            return true;
+        }
         if (!forwarding && action == MotionEvent.ACTION_POINTER_DOWN) {
             taps.reset();
+            boolean wasHolding = fastForward;
+            endHold();
+            if (wasHolding) {
+                // A second finger releases fast-forward, never starts a late SDL tap.
+                suppressContact = true;
+                return true;
+            }
             stick.reset();
             forwardDown();
         }
@@ -306,11 +359,13 @@ final class TacticalInput {
             return true;
         }
         if (action == MotionEvent.ACTION_MOVE) {
-            // No frame readback, timers or direction queue in the analog path.
+            boolean wasDragging = stick.dragged();
             stick.move(event.getRawX(), event.getRawY());
+            if (!wasDragging && stick.dragged()) endHold();
         } else if (action == MotionEvent.ACTION_UP) {
-            boolean tap = stick.isTap(event.getRawX(), event.getRawY(),
+            boolean tap = !fastForward && stick.isTap(event.getRawX(), event.getRawY(),
                     event.getEventTime() - down.getEventTime());
+            endHold();
             stick.reset();
             if (!tap) {
                 taps.reset();
