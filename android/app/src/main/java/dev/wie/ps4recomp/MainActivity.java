@@ -259,7 +259,7 @@ public class MainActivity extends SDLActivity {
         applyFullscreenImmersive();
         attachSurfaceGate();
         if (mSurface != null) tacticalInput = new TacticalInput(mSurface, mainHandler, MainActivity::nativeSetButton,
-                MainActivity::nativeSetLeftStick);
+                MainActivity::nativeSetLeftStick, () -> nativeGetSceneState() == SCENE_BATTLE_3D);
 
         controller = new AndroidGamepad(getSystemService(android.hardware.input.InputManager.class),
                 mainHandler, MainActivity::nativeSetGamepad,

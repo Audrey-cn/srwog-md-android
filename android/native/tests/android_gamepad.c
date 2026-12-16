@@ -2,6 +2,7 @@
 // --gc-sections and -llog -lm. Run on an ARM64 device without launching a game.
 #include "ps4_pad.h"
 #include <stdio.h>
+#include <unistd.h>
 
 extern void ps4_android_input_set_gamepad(uint32_t, float, float, float, float, float, float);
 extern void ps4_android_input_set_left_stick(uint8_t, uint8_t);
@@ -39,6 +40,21 @@ int main(void) {
     ps4_android_input_set_gamepad(0, 0, 0, 0, 0, 0, 0);
     CHECK(scePadReadState(handle, &state) == 0 && state.buttons == 0);
     CHECK(state.leftStick.y == 128 && state.rightStick.y == 128);
+    // An intentional chord survives the ordinary 68 ms tap timeout.
+    for (int i = 0; i < 5; ++i) {
+        ps4_android_input_set_touch_buttons(chord, 1);
+        usleep(100000);
+        CHECK(scePadReadState(handle, &state) == 0 && state.buttons == chord);
+    }
+    ps4_android_input_set_touch_buttons(chord, 0);
+    CHECK(scePadReadState(handle, &state) == 0 && state.buttons == 0);
+    // Losing a release event must not leave the game accelerated.
+    ps4_android_input_set_touch_buttons(chord, 1);
+    usleep(400000);
+    CHECK(scePadReadState(handle, &state) == 0 && state.buttons == 0);
+    ps4_android_input_set_touch_buttons(ORBIS_PAD_BUTTON_CIRCLE, 1);
+    usleep(100000);
+    CHECK(scePadReadState(handle, &state) == 0 && state.buttons == 0);
     CHECK(scePadClose(handle) == 0);
     puts("ScePad input checks passed");
     return 0;

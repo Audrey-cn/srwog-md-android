@@ -44,7 +44,8 @@ void ps4_android_input_set_gamepad(uint32_t buttons, float lx, float ly, float r
     pthread_mutex_unlock(&g_pulse_mu);
 }
 
-// TacticalInput owns one pressed key at a time, independent of the wheel.
+// Only a single atomic touch command may request the fast-forward chord.
+static const uint32_t kTouchFastForward = ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_CIRCLE;
 static uint32_t g_touch_button;
 static uint64_t g_touch_until;
 
@@ -101,13 +102,13 @@ void ps4_android_input_pulse_buttons(uint32_t mask, uint32_t duration_ms) {
     __android_log_print(ANDROID_LOG_INFO, "M1C_INPUT", "pulse_buttons mask=0x%x ms=%u", mask, duration_ms);
 }
 
-// Match TacticalInput.press(). A stalled UI thread must not turn a single
-// confirm into a held button. Cancellation may still release it early.
+// Ordinary taps expire after one press. The long-press gesture renews its
+// own deadline every 100 ms, so a stalled UI cannot latch fast-forward.
 void ps4_android_input_set_touch_buttons(uint32_t mask, int down) {
     pthread_mutex_lock(&g_pulse_mu);
     if (down) {
         g_touch_button = mask;
-        g_touch_until = pad_now_us() + 68000;
+        g_touch_until = pad_now_us() + (mask == kTouchFastForward ? 350000 : 68000);
     } else {
         g_touch_button &= ~mask;
     }
@@ -168,7 +169,8 @@ int32_t scePadReadState(int32_t handle, OrbisPadData *data) {
     const ps4_pad_mapped pad = g_gamepad;
     const uint32_t held = pad.buttons | atomic_load_explicit(&g_live_buttons, memory_order_relaxed);
     uint32_t buttons = held;
-    if (now < g_touch_until) buttons |= g_touch_button;
+    const uint32_t touch = now < g_touch_until ? g_touch_button : 0;
+    buttons |= touch;
     for (unsigned bit = 0; bit < 32; ++bit) {
         if (now < g_pulse_deadlines[bit]) buttons |= UINT32_C(1) << bit;
     }
@@ -191,9 +193,9 @@ int32_t scePadReadState(int32_t handle, OrbisPadData *data) {
     }
     pthread_mutex_unlock(&g_rep_mu);
     // Independent touch pulses (next unit, confirm, story skip) must never
-    // synthesize fast-forward. Preserve an intentional hardware chord.
-    const uint32_t fast = ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_CIRCLE;
-    if ((buttons & fast) == fast && (held & fast) != fast) {
+    // synthesize fast-forward. Only an intentional chord from one source is valid.
+    const uint32_t fast = kTouchFastForward;
+    if ((buttons & fast) == fast && (held & fast) != fast && touch != fast) {
         buttons &= ~(held & ORBIS_PAD_BUTTON_CIRCLE ? ORBIS_PAD_BUTTON_R1 : ORBIS_PAD_BUTTON_CIRCLE);
     }
     const uint32_t prev = atomic_exchange_explicit(&g_last_logged_buttons, buttons, memory_order_relaxed);
