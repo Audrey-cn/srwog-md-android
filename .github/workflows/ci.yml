@@ -13,7 +13,6 @@ permissions:
 jobs:
   android-java-r8:
     name: Android SDK 35 / Java and R8 (asset-free)
-    # This job needs the preinstalled Android SDK and sdkmanager.
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -33,7 +32,10 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Install Android SDK platform and build tools
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          accept-android-sdk-licenses: false
+          packages: 'platform-tools platforms;android-35 build-tools;34.0.0 build-tools;35.0.0'
       - name: Unit-test the artifact boundary
         run: python3 -m unittest discover -s android/scripts -p 'test_release_apk.py'
       - name: Assemble unsigned release Java shell and run R8
