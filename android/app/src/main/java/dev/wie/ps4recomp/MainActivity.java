@@ -9,7 +9,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
@@ -114,11 +113,11 @@ public class MainActivity extends SDLActivity {
     private static final String SCALE_ENV = "PS4RT_DISPLAY_SCALE";
     private static final String[] SCALE_KEYS = {"stretch", "smart", "fit16x9"};
 
-    // Banpresto aged steel & violet-indigo HUD palette.
-    private static final int STEEL_ICE   = 0xff9ec8ff;
-    private static final int STEEL_TEXT  = 0xffe6eefc;
-    private static final int STEEL_MUTED = 0xffe0ebff;
-    private static final int AMBER_GOLD  = 0xfff5c96e;
+    // Banpresto aged steel & violet-indigo HUD palette (all values come from HudTheme).
+    private static final int STEEL_ICE   = HudTheme.ICE;
+    private static final int STEEL_TEXT  = HudTheme.TEXT;
+    private static final int STEEL_MUTED = HudTheme.TEXT_MUTED;
+    private static final int AMBER_GOLD  = HudTheme.GOLD;
 
     // 3-Tier Touch Guide persistence.
     private static final String PREFS_GUIDE       = "moon_touch_guide_v1";
@@ -416,13 +415,13 @@ public class MainActivity extends SDLActivity {
         TextView badge = new TextView(this);
         badge.setGravity(Gravity.CENTER);
         badge.setTextSize(15);
-        badge.setTextColor(AMBER_GOLD);
-        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setTextColor(HudTheme.GOLD);
+        badge.setTypeface(HudTheme.TYPEFACE_BOLD);
         badge.setSingleLine();
         badge.setAutoSizeTextTypeUniformWithConfiguration(11, 15, 1,
                 android.util.TypedValue.COMPLEX_UNIT_SP);
-        ChamferDrawable plate = new ChamferDrawable(dp(8), false);
-        plate.setPalette(0xf01b3658, 0xfa08172d, 0xff8bcfff);
+        ChamferDrawable plate = new ChamferDrawable(dp(HudTheme.CHAMFER_DP), false);
+        plate.setPalette(HudTheme.PLATE_TOP, HudTheme.PLATE_MID, HudTheme.PLATE_BOTTOM, HudTheme.BORDER);
         badge.setBackground(new InsetDrawable(plate, dp(1), dp(8), dp(1), dp(8)));
         badge.setPadding(dp(10), dp(7), dp(10), dp(7));
         badge.setVisibility(View.GONE);
@@ -549,10 +548,12 @@ public class MainActivity extends SDLActivity {
         beaconBanner.setTextSize(14f);
         beaconBanner.setLetterSpacing(0.05f);
         beaconBanner.setTextColor(STEEL_TEXT);
+        beaconBanner.setTypeface(HudTheme.TYPEFACE);
         beaconBanner.setShadowLayer(dpf(2f), 0f, dpf(1f), 0xcc040814);
         beaconBanner.setPadding(dp(12), dp(6), dp(12), dp(6));
-        ChamferDrawable bannerBg = new ChamferDrawable(dp(7), true);
-        bannerBg.setPalette(0xd6151c3c, 0xc80d1229, 0x9978a8e6);
+        ChamferDrawable bannerBg = new ChamferDrawable(dp(HudTheme.CHAMFER_DP), true);
+        bannerBg.setPalette(HudTheme.PLATE_SOFT_TOP, HudTheme.PLATE_SOFT_MID,
+                HudTheme.PLATE_SOFT_BOTTOM, HudTheme.BORDER_SOFT);
         beaconBanner.setBackground(bannerBg);
         beaconBanner.setClickable(false);
         beaconBanner.setFocusable(false);
@@ -630,11 +631,13 @@ public class MainActivity extends SDLActivity {
         padTransparency.setGravity(Gravity.CENTER_VERTICAL);
         padTransparency.setClickable(true);
         padTransparency.setPadding(dp(16), 0, dp(10), 0);
-        ChamferDrawable background = new ChamferDrawable(dp(9), true);
-        background.setPalette(0xf018365c, 0xfa08172d, CommandPainter.CYAN);
+        ChamferDrawable background = new ChamferDrawable(dp(HudTheme.CHAMFER_DP), true);
+        background.setPalette(HudTheme.PLATE_TOP, HudTheme.PLATE_MID, HudTheme.PLATE_BOTTOM,
+                HudTheme.CYAN);
         padTransparency.setBackground(background);
         TextView value = new TextView(this);
         value.setTextColor(STEEL_TEXT);
+        value.setTypeface(HudTheme.TYPEFACE);
         value.setSingleLine();
         value.setAutoSizeTextTypeUniformWithConfiguration(10, 15, 1,
                 android.util.TypedValue.COMPLEX_UNIT_SP);
@@ -643,9 +646,9 @@ public class MainActivity extends SDLActivity {
         SeekBar slider = new SeekBar(this);
         slider.setContentDescription("虛擬按鍵透明度");
         slider.setMax(85);
-        slider.setProgressTintList(ColorStateList.valueOf(CommandPainter.CYAN));
-        slider.setThumbTintList(ColorStateList.valueOf(CommandPainter.GOLD));
-        slider.setProgressBackgroundTintList(ColorStateList.valueOf(0xff587998));
+        slider.setProgressTintList(ColorStateList.valueOf(HudTheme.CYAN));
+        slider.setThumbTintList(ColorStateList.valueOf(HudTheme.GOLD));
+        slider.setProgressBackgroundTintList(ColorStateList.valueOf(HudTheme.SLIDER_TRACK));
         slider.setProgress(guidePrefs.getInt(KEY_PAD_TRANSPARENCY, 35));
         SeekBar.OnSeekBarChangeListener listener = new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int level, boolean fromUser) {
@@ -660,10 +663,13 @@ public class MainActivity extends SDLActivity {
         slider.setOnSeekBarChangeListener(listener);
         listener.onProgressChanged(slider, slider.getProgress(), false);
         padTransparency.addView(slider, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        // Anchored bottom-left so the fixed geometry of the right-hand wheel never collides
+        // with this card (the old bottom-right anchor forced the wheel to shift when the pad
+        // was toggled). It clears the left dpad/stick hit areas by ~5dp on 20:9 screens.
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(296), dp(48),
-                Gravity.END | Gravity.BOTTOM);
-        lp.rightMargin = dp(18);
-        lp.bottomMargin = dp(12);
+                Gravity.START | Gravity.BOTTOM);
+        lp.leftMargin = dp(18);
+        lp.bottomMargin = dp(10);
         padTransparency.setVisibility(View.GONE);
         overlayRoot.addView(padTransparency, lp);
     }
@@ -691,7 +697,7 @@ public class MainActivity extends SDLActivity {
         action.setText(label);
         action.setVisibility(View.VISIBLE);
         action.setPadding(dp(5), 0, dp(5), 0);
-        action.setTextColor(key == PAD_CIRCLE ? CommandPainter.GOLD : CommandPainter.CYAN);
+        action.setTextColor(key == PAD_CIRCLE ? HudTheme.GOLD : HudTheme.CYAN);
         action.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             if (key == 0) {
@@ -1110,7 +1116,7 @@ public class MainActivity extends SDLActivity {
                 float p = (phase + k * 0.5f) % 1f;
                 float r = dp(10) + p * maxR;
                 int alpha = Math.round((1f - p) * 165f);
-                ringPaint.setColor((alpha << 24) | 0x007ec4ff);
+                ringPaint.setColor((alpha << 24) | (HudTheme.ICE & 0xffffff));
                 canvas.drawCircle(cx, cy, r, ringPaint);
             }
         }
@@ -1136,17 +1142,20 @@ public class MainActivity extends SDLActivity {
             setClickable(false);
             setFocusable(false);
             textPaint.setColor(STEEL_MUTED);
+            textPaint.setTypeface(HudTheme.TYPEFACE);
             textPaint.setTextSize(sp(13f));
             textPaint.setLetterSpacing(0.05f);
             textPaint.setShadowLayer(dpf(1.5f), 0f, dpf(1f), 0xcc030510);
 
             checkPaint.setColor(AMBER_GOLD);
+            checkPaint.setTypeface(HudTheme.TYPEFACE);
             checkPaint.setTextSize(sp(13f));
             checkPaint.setLetterSpacing(0.05f);
             checkPaint.setFakeBoldText(true);
             checkPaint.setShadowLayer(dpf(2f), 0f, dpf(1f), 0xcc030510);
 
-            sepPaint.setColor(0x668eb4e8);
+            sepPaint.setColor(0x668bcfff);
+            sepPaint.setTypeface(HudTheme.TYPEFACE);
             sepPaint.setTextSize(sp(13f));
         }
 
@@ -1265,6 +1274,8 @@ public class MainActivity extends SDLActivity {
             tabBgPaint.setStyle(Paint.Style.FILL);
             tabBorderPaint.setStyle(Paint.Style.STROKE);
             tabBorderPaint.setStrokeWidth(dpf(1.1f));
+            tabTextPaint.setTypeface(HudTheme.TYPEFACE);
+            tabTextPaint.setFakeBoldText(true);
             tabTextPaint.setTextSize(sp(14f));
             tabTextPaint.setLetterSpacing(0.06f);
             tabTextPaint.setTextAlign(Paint.Align.LEFT);
@@ -1305,11 +1316,11 @@ public class MainActivity extends SDLActivity {
                 float p = rippleProgress;
                 int a = Math.round((1f - p) * 190f);
                 float r = dp(8) + p * dp(18);
-                ringPaint.setColor((a << 24) | 0x008ec2ff);
+                ringPaint.setColor((a << 24) | (HudTheme.ICE & 0xffffff));
                 canvas.drawCircle(rippleX, rippleY, r, ringPaint);
 
                 int ca = Math.round((1f - p) * 210f);
-                crossPaint.setColor((ca << 24) | 0x00c2e0ff);
+                crossPaint.setColor((ca << 24) | (HudTheme.CYAN & 0xffffff));
                 float armIn = r * 0.48f;
                 float armOut = r + dp(4);
                 canvas.drawLine(rippleX - armOut, rippleY, rippleX - armIn, rippleY, crossPaint);
@@ -1341,9 +1352,9 @@ public class MainActivity extends SDLActivity {
                 int bgA = Math.round(p * 204f);
                 int bdA = Math.round(p * 185f);
                 int txA = Math.round(p * 238f);
-                tabBgPaint.setColor((bgA << 24) | 0x00141b3a);
-                tabBorderPaint.setColor((bdA << 24) | 0x007db2ee);
-                tabTextPaint.setColor((txA << 24) | 0x00e6f0ff);
+                tabBgPaint.setColor((bgA << 24) | (HudTheme.PLATE_SOFT_BOTTOM & 0xffffff));
+                tabBorderPaint.setColor((bdA << 24) | (HudTheme.BORDER & 0xffffff));
+                tabTextPaint.setColor((txA << 24) | (HudTheme.TEXT & 0xffffff));
                 canvas.drawPath(tabPath, tabBgPaint);
                 canvas.drawPath(tabPath, tabBorderPaint);
                 float ty = cy - (tabTextPaint.descent() + tabTextPaint.ascent()) * 0.5f;
@@ -1420,16 +1431,20 @@ public class MainActivity extends SDLActivity {
             holdArcPaint.setStyle(Paint.Style.STROKE);
             holdArcPaint.setStrokeWidth(dpf(2.6f));
             holdArcPaint.setStrokeCap(Paint.Cap.ROUND);
-            holdArcPaint.setColor(0xe6ff8888);
+            holdArcPaint.setColor((0xe6 << 24) | (HudTheme.DANGER & 0xffffff));
 
+            confirmTextPaint.setTypeface(HudTheme.TYPEFACE);
+            confirmTextPaint.setFakeBoldText(true);
             confirmTextPaint.setTextSize(Math.min(dp(16), sp(14f)));
             confirmTextPaint.setTextAlign(Paint.Align.CENTER);
             confirmTextPaint.setLetterSpacing(0.05f);
 
-            confirmYesBg = new ChamferDrawable(dp(8), true);
-            confirmYesBg.setPalette(0xe23c1a28, 0xd428101c, 0xd0ff8484);
-            confirmNoBg = new ChamferDrawable(dp(8), true);
-            confirmNoBg.setPalette(0xdc161e40, 0xce0e142c, 0xa87db2ee);
+            confirmYesBg = new ChamferDrawable(dp(HudTheme.CHAMFER_DP), true);
+            confirmYesBg.setPalette(HudTheme.DANGER_TOP, HudTheme.DANGER_MID,
+                    HudTheme.DANGER_BOTTOM, HudTheme.DANGER);
+            confirmNoBg = new ChamferDrawable(dp(HudTheme.CHAMFER_DP), true);
+            confirmNoBg.setPalette(HudTheme.PLATE_SOFT_TOP, HudTheme.PLATE_SOFT_MID,
+                    HudTheme.PLATE_SOFT_BOTTOM, HudTheme.BORDER_SOFT);
         }
 
         boolean isShowingOrOpening() {
@@ -1526,13 +1541,14 @@ public class MainActivity extends SDLActivity {
             }
         }
 
-        // Hub shifted down (~59% height) + 92dp top clearance so Wing 0 clears top-right radar with breathing room.
+        // Fixed geometry for every state: toggling the virtual pad must never move the wheel
+        // (the right pad cluster already hides while the wheel is open). The transparency
+        // card sits bottom-left, so Hub stays at 59% height with 92dp top clearance.
         private float hubX() {
             return getWidth() - dp(44);
         }
 
         private float hubY() {
-            if (virtualPadEnabled) return Math.min(getHeight() * .59f, (getHeight() - dp(54)) * .52f);
             return getHeight() * 0.590f;
         }
 
@@ -1542,9 +1558,6 @@ public class MainActivity extends SDLActivity {
 
         private float radiusY() {
             float cy = hubY();
-            if (virtualPadEnabled) {
-                return Math.min(dp(166), Math.min(cy - dp(38), getHeight() - cy - dp(96)));
-            }
             float maxUp = Math.max(dp(92), cy - dp(92));      // clean air gap below top-right radar
             float maxDown = Math.max(dp(92), getHeight() - cy - dp(40)); // clears bottom guide bar
             return Math.min(Math.min(maxUp, maxDown), dp(166));
@@ -1737,7 +1750,7 @@ public class MainActivity extends SDLActivity {
                     float gx = (curX - insetX) + (insetX * 2f) * g;
                     float bandW = dp(16);
                     int ga = Math.round((float) Math.sin(g * Math.PI) * 84f * edgeVis);
-                    glintPaint.setColor((ga << 24) | 0x00dceeff);
+                    glintPaint.setColor((ga << 24) | (HudTheme.GLINT & 0xffffff));
                     canvas.save();
                     canvas.clipRect(curX - insetX, curY - insetY, curX + insetX, curY + insetY);
                     glintPath.reset();
@@ -1757,7 +1770,7 @@ public class MainActivity extends SDLActivity {
                 float cw = dpf(6f), ch = dpf(3.5f);
                 if (wheelScroll > 0.08f) {
                     float ux = slotX(-0.15f), uy = slotY(-0.15f) - dp(24);
-                    scrollCuePaint.setColor((cueA << 24) | 0x009ec8ff);
+                    scrollCuePaint.setColor((cueA << 24) | (HudTheme.ICE & 0xffffff));
                     chevronPath.reset();
                     chevronPath.moveTo(ux - cw, uy + ch);
                     chevronPath.lineTo(ux, uy - ch);
@@ -1766,7 +1779,7 @@ public class MainActivity extends SDLActivity {
                 }
                 if (wheelScroll < MAX_SCROLL - 0.08f) {
                     float dx = slotX(4.15f), dy = slotY(4.15f) + dp(24);
-                    scrollCuePaint.setColor((cueA << 24) | 0x00f5c96e);
+                    scrollCuePaint.setColor((cueA << 24) | (HudTheme.GOLD & 0xffffff));
                     chevronPath.reset();
                     chevronPath.moveTo(dx - cw, dy - ch);
                     chevronPath.lineTo(dx, dy + ch);
@@ -1795,7 +1808,7 @@ public class MainActivity extends SDLActivity {
                 ChamferDrawable bg = (i == 0) ? confirmYesBg : confirmNoBg;
                 bg.setBounds(dstRect);
                 bg.draw(canvas);
-                confirmTextPaint.setColor(i == 0 ? 0xffff9898 : STEEL_TEXT);
+                confirmTextPaint.setColor(i == 0 ? HudTheme.DANGER_TEXT : STEEL_TEXT);
                 float ty = ey - (confirmTextPaint.descent() + confirmTextPaint.ascent()) * 0.5f;
                 canvas.drawText(exitLabels[i], ex, ty, confirmTextPaint);
             }

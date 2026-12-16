@@ -1,7 +1,6 @@
 package dev.wie.ps4recomp;
 
 import android.content.Context;
-import android.graphics.Typeface;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.InputDevice;
@@ -25,7 +24,9 @@ final class SavePicker extends FrameLayout {
     private static native byte[][] snapshot(long generation);
     private static native boolean choose(long generation, int index, boolean overwrite);
 
-    private static final int WHITE = 0xfff4fbff, CYAN = 0xff74e9ff, GOLD = 0xffffd479;
+    private static final int WHITE = HudTheme.TEXT;
+    private static final int CYAN = HudTheme.CYAN;
+    private static final int GOLD = HudTheme.GOLD;
     private static final int MATCH = LayoutParams.MATCH_PARENT, WRAP = LayoutParams.WRAP_CONTENT;
 
     static final class Slot {
@@ -84,7 +85,8 @@ final class SavePicker extends FrameLayout {
         panel = new LinearLayout(context);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(20), dp(12), dp(20), dp(16));
-        panel.setBackground(plate(0xff102c48, 0xff061528, 0xff4cb4d9, false));
+        panel.setBackground(plate(HudTheme.PLATE_TOP, HudTheme.PLATE_MID,
+                HudTheme.PLATE_BOTTOM, HudTheme.BORDER, false));
         addView(panel, new LayoutParams(MATCH, MATCH, Gravity.CENTER));
 
         LinearLayout head = line();
@@ -129,9 +131,9 @@ final class SavePicker extends FrameLayout {
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
 
-    private ChamferDrawable plate(int from, int to, int stroke, boolean accent) {
-        ChamferDrawable d = new ChamferDrawable(dp(8), accent);
-        d.setPalette(from, to, stroke);
+    private ChamferDrawable plate(int top, int mid, int bottom, int stroke, boolean accent) {
+        ChamferDrawable d = new ChamferDrawable(dp(HudTheme.CHAMFER_DP), accent);
+        d.setPalette(top, mid, bottom, stroke);
         return d;
     }
 
@@ -150,7 +152,7 @@ final class SavePicker extends FrameLayout {
         v.setText(text);
         v.setTextColor(color);
         v.setTextSize(size);
-        if (bold) v.setTypeface(Typeface.DEFAULT_BOLD);
+        v.setTypeface(bold ? HudTheme.TYPEFACE_BOLD : HudTheme.TYPEFACE);
         return v;
     }
 
@@ -195,7 +197,7 @@ final class SavePicker extends FrameLayout {
         line.addView(title, weighted());
         line.addView(label(slot.fresh ? "＋" : timestamp(slot), 14, slot.fresh ? GOLD : CYAN, false));
         row.addView(line, MATCH, WRAP);
-        TextView note = label(slot.details, 13, 0xffbdd7e8, false);
+        TextView note = label(slot.details, 13, HudTheme.TEXT_MUTED, false);
         note.setMaxLines(2);
         note.setEllipsize(TextUtils.TruncateAt.END);
         note.setPadding(0, dp(4), 0, 0);
@@ -213,8 +215,10 @@ final class SavePicker extends FrameLayout {
 
     private void styleRow(int i) {
         list.getChildAt(i).setBackground(i == selected
-                ? plate(0xff14618a, 0xff103857, CYAN, true)
-                : plate(0xff102944, 0xff0c2139, 0xff2e5373, false));
+                ? plate(HudTheme.PLATE_TOP, HudTheme.PLATE_MID, HudTheme.PLATE_BOTTOM,
+                        CYAN, true)
+                : plate(HudTheme.PLATE_SOFT_TOP, HudTheme.PLATE_SOFT_MID,
+                        HudTheme.PLATE_SOFT_BOTTOM, HudTheme.BORDER_SOFT, false));
     }
 
     private void select(int i) {
@@ -256,13 +260,18 @@ final class SavePicker extends FrameLayout {
     private void updateActions() {
         cancel.setText(confirming ? "取消" : "返回");
         cancel.setBackground(confirming && !overwrite
-                ? plate(0xff14618a, 0xff103857, CYAN, true)
-                : plate(0xff17344c, 0xff10283d, 0xff628ba6, false));
+                ? plate(HudTheme.PLATE_TOP, HudTheme.PLATE_MID, HudTheme.PLATE_BOTTOM,
+                        CYAN, true)
+                : plate(HudTheme.PLATE_SOFT_TOP, HudTheme.PLATE_SOFT_MID,
+                        HudTheme.PLATE_SOFT_BOTTOM, HudTheme.BORDER_SOFT, false));
         accept.setVisibility(slots.length == 0 ? GONE : VISIBLE);
         if (slots.length == 0) return;
         accept.setText(!saving ? "读取" : confirming ? "确认覆盖" : slots[selected].fresh ? "新建存档" : "覆盖…");
-        accept.setBackground(!confirming ? plate(0xff197194, 0xff104563, CYAN, false)
-                : plate(0xff86392d, 0xff592421, overwrite ? GOLD : 0xffb66450, overwrite));
+        accept.setBackground(!confirming
+                ? plate(HudTheme.PLATE_TOP, HudTheme.PLATE_MID, HudTheme.PLATE_BOTTOM,
+                        CYAN, false)
+                : plate(HudTheme.DANGER_TOP, HudTheme.DANGER_MID, HudTheme.DANGER_BOTTOM,
+                        overwrite ? GOLD : HudTheme.DANGER, overwrite));
     }
 
     private void activate(boolean tappedButton) {

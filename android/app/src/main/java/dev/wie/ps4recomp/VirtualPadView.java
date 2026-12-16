@@ -4,7 +4,6 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.Typeface;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -81,7 +80,11 @@ final class VirtualPadView extends View {
     }
 
     static final class Painter {
-        private static final int EDGE = 0xffd9efff, INK = 0xdd091627, ACTIVE = 0xff74f5ff;
+        private static final int EDGE = HudTheme.PAD_EDGE;
+        private static final int INK = HudTheme.PAD_INK;
+        private static final int ACTIVE = HudTheme.PAD_ACTIVE;
+        // Low-alpha wider stroke under every key edge: a subtle feather, not a neon glow.
+        private static final int HALO = (0x30 << 24) | (HudTheme.PAD_EDGE & 0xffffff);
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
 
@@ -89,7 +92,8 @@ final class VirtualPadView extends View {
             p.setStrokeJoin(Paint.Join.ROUND);
             p.setStrokeCap(Paint.Cap.ROUND);
             p.setTextAlign(Paint.Align.CENTER);
-            p.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            p.setTypeface(HudTheme.TYPEFACE);
+            p.setFakeBoldText(true);
         }
 
         private Paint fill(int color) {
@@ -132,13 +136,16 @@ final class VirtualPadView extends View {
 
         private void shoulder(Canvas c, String name, boolean down) {
             c.drawRoundRect(-47, -22, 47, 22, 15, 15, fill(down ? ACTIVE : INK));
-            c.drawRoundRect(-47, -22, 47, 22, 15, 15, line(down ? 0xffffffff : EDGE, 1.7f));
+            c.drawRoundRect(-47, -22, 47, 22, 15, 15, line(HALO, 3.6f));
+            c.drawRoundRect(-47, -22, 47, 22, 15, 15,
+                    line(down ? 0xffffffff : EDGE, down ? 2.4f : 1.8f));
             p.setTextSize(name.length() == 2 ? 21 : 15);
-            c.drawText(name, 0, -(p.ascent() + p.descent()) * .5f, fill(down ? INK : 0xffffffff));
+            c.drawText(name, 0, -(p.ascent() + p.descent()) * .5f,
+                    fill(down ? INK : HudTheme.TEXT));
         }
 
         private void dpad(Canvas c, int buttons) {
-            c.drawCircle(0, 0, 75, fill(0x6408162b));
+            c.drawCircle(0, 0, 75, fill(HudTheme.PAD_WELL));
             path.rewind();
             path.moveTo(-21, -66);
             path.lineTo(21, -66);
@@ -149,6 +156,7 @@ final class VirtualPadView extends View {
             for (int bit = UP; bit <= LEFT; bit <<= 1) {
                 boolean on = (buttons & bit) != 0;
                 c.drawPath(path, fill(on ? ACTIVE : INK));
+                c.drawPath(path, line(HALO, 3.4f));
                 c.drawPath(path, line(EDGE, 1.8f));
                 c.drawLine(-8, -44, 0, -52, line(on ? INK : EDGE, 4));
                 c.drawLine(0, -52, 8, -44, p);
@@ -158,23 +166,26 @@ final class VirtualPadView extends View {
 
         private void stick(Canvas c, float x, float y) {
             boolean moving = x != 0 || y != 0;
-            c.drawCircle(0, 0, 57, fill(0x98041426));
+            c.drawCircle(0, 0, 57, fill(HudTheme.PAD_BASE));
+            c.drawCircle(0, 0, 57, line(HALO, 3.6f));
             c.drawCircle(0, 0, 57, line(moving ? ACTIVE : EDGE, 1.8f));
             for (int i = 0; i < 4; i++) {
                 c.drawLine(0, -46, 0, -52, line(EDGE, 2.4f));
                 c.rotate(90);
             }
             c.translate(x * STICK_TRAVEL, y * STICK_TRAVEL);
-            c.drawCircle(0, 0, 31, fill(moving ? 0xff117199 : 0xf1203954));
-            c.drawCircle(0, 0, 31, line(moving ? ACTIVE : EDGE, 2.2f));
-            c.drawCircle(0, 0, 24, line(0x9099c5e0, 1));
+            c.drawCircle(0, 0, 31, fill(moving ? HudTheme.PAD_STICK_ACTIVE : HudTheme.PAD_STICK));
+            c.drawCircle(0, 0, 31, line(HALO, 3.4f));
+            c.drawCircle(0, 0, 31, line(moving ? ACTIVE : EDGE, 2.0f));
+            c.drawCircle(0, 0, 24, line(0x909accff, 1));
         }
 
         private void face(Canvas c, int key, boolean down) {
-            int accent = key == CIRCLE ? 0xffff6d77 : key == CROSS ? 0xff79b9ff
-                    : key == TRIANGLE ? 0xff63f5ce : 0xffff9ad7;
+            int accent = key == CIRCLE ? HudTheme.PS_CIRCLE : key == CROSS ? HudTheme.PS_CROSS
+                    : key == TRIANGLE ? HudTheme.PS_TRIANGLE : HudTheme.PS_SQUARE;
             c.drawCircle(0, 0, 29, fill(down ? accent : INK));
-            c.drawCircle(0, 0, 29, line(down ? 0xffffffff : EDGE, down ? 3 : 1.6f));
+            c.drawCircle(0, 0, 29, line(HALO, 3.4f));
+            c.drawCircle(0, 0, 29, line(down ? 0xffffffff : EDGE, down ? 2.8f : 1.8f));
             line(down ? INK : accent, 4.2f);
             if (key == CIRCLE) c.drawCircle(0, 0, 14, p);
             else if (key == SQUARE) c.drawRect(-12, -12, 12, 12, p);
