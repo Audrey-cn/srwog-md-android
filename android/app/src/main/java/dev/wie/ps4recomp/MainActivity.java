@@ -470,7 +470,7 @@ public class MainActivity extends SDLActivity {
         handleZone.addView(edgeAnchorView, anchorImgLp);
         handleZone.setOnTouchListener(new View.OnTouchListener() {
             float downX, downY;
-            boolean dragging, inMargin;
+            boolean dragging, inMargin, moved;
 
             @Override
             public boolean onTouch(View v, MotionEvent ev) {
@@ -479,12 +479,18 @@ public class MainActivity extends SDLActivity {
                         downX = ev.getRawX();
                         downY = ev.getRawY();
                         inMargin = ev.getX() < v.getWidth() - dp(24);
-                        dragging = false;
+                        dragging = moved = false;
                         if (currentSceneState != SCENE_HIDDEN) {
                             wakeAnchorTemporarily();
                         }
                         return true;
+                    case MotionEvent.ACTION_POINTER_DOWN:
+                        moved = true;
+                        cancelTacticalInput();
+                        return true;
                     case MotionEvent.ACTION_MOVE:
+                        if (Math.hypot(ev.getRawX() - downX, ev.getRawY() - downY)
+                                > dp(FloatingStick.TAP_SLOP_DP)) moved = true;
                         int pull = currentSceneState == SCENE_HIDDEN ? 18
                                 : (inMargin ? FloatingStick.TAP_SLOP_DP : 12);
                         if (!dragging && (downX - ev.getRawX()) > dp(pull)) {
@@ -500,11 +506,12 @@ public class MainActivity extends SDLActivity {
                             if (currentSceneState != SCENE_HIDDEN) {
                                 // The invisible swipe margin overlaps the right end of long rows.
                                 // Keep the visible handle and intentional swipes for the wheel.
-                                if (inMargin && tacticalInput != null
+                                if (inMargin && !moved && tacticalInput != null
+                                        && ev.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
                                         && ev.getEventTime() - ev.getDownTime() < FloatingStick.TAP_MS
                                         && Math.hypot(ev.getRawX() - downX, ev.getRawY() - downY)
                                                 <= dp(FloatingStick.TAP_SLOP_DP)) {
-                                    tacticalInput.tapUnderHandle(downX, downY, displayScaleMode,
+                                    tacticalInput.tapUnderHandle(ev.getEventTime(),
                                             MainActivity.this::toggleRadial);
                                     return true;
                                 }
@@ -514,6 +521,7 @@ public class MainActivity extends SDLActivity {
                         }
                         return true;
                     case MotionEvent.ACTION_CANCEL:
+                        cancelTacticalInput();
                         if (currentSceneState != SCENE_HIDDEN) {
                             scheduleAnchorRecess(3500);
                         }
@@ -2031,20 +2039,20 @@ public class MainActivity extends SDLActivity {
             setOverlayHidden(false);
         }
 
+        boolean overHandle = isTouchInsideView(handleZone, ev.getRawX(), ev.getRawY());
         boolean overlayInteractive = (radialView != null && radialView.isShowingOrOpening())
                 || isTouchInsideView(workshopBar, ev.getRawX(), ev.getRawY())
-                || isTouchInsideView(handleZone, ev.getRawX(), ev.getRawY())
                 || isTouchInsideView(speedBadgeView, ev.getRawX(), ev.getRawY())
                 || isTouchInsideView(autoSkipBadgeView, ev.getRawX(), ev.getRawY());
         try {
-            nativeSetDirectTouchSuppressed(overlayInteractive || gamepadAttached);
+            nativeSetDirectTouchSuppressed(overlayInteractive || overHandle || gamepadAttached);
         } catch (Throwable ignored) {
         }
 
         if (!gamepadAttached) {
             switch (action) {
                 case MotionEvent.ACTION_DOWN:
-                    trackGameplayTouch = !overlayInteractive;
+                    trackGameplayTouch = !overlayInteractive && !overHandle;
                     if (trackGameplayTouch) {
                         touchDownX = ev.getX();
                         touchDownY = ev.getY();
@@ -2091,9 +2099,9 @@ public class MainActivity extends SDLActivity {
                     break;
             }
         }
-        if (tacticalInput != null && tacticalInput.dispatch(ev,
-                !overlayInteractive && !gamepadAttached,
-                displayScaleMode)) {
+        boolean game = !overlayInteractive && !gamepadAttached;
+        if (tacticalInput != null && tacticalInput.dispatch(ev, game && !overHandle,
+                game && overHandle && currentSceneState != SCENE_HIDDEN, displayScaleMode)) {
             return true;
         }
         return super.dispatchTouchEvent(ev);
