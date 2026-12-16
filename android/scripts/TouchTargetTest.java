@@ -262,6 +262,23 @@ public final class TouchTargetTest {
         expect(190, 163, TouchTarget.CONFIRM, 0, 0);
     }
 
+    private void dialogueHold() {
+        Arrays.fill(screen.pixels, 0);
+        radar();
+        paint(100, 151, 172, 3, CYAN);
+        if (screen.dialogueFrame()) throw new AssertionError("Map movement grid");
+        paint(256, 197, 100, 4, CYAN);
+        if (screen.dialogueFrame()) throw new AssertionError("Missing right edge");
+        paint(346, 165, 20, 16, CYAN);
+        if (!screen.dialogueFrame()) throw new AssertionError("Map dialogue");
+        paint(100, 151, 172, 3, 0);
+        if (screen.dialogueFrame()) throw new AssertionError("Table without nameplate");
+        paint(100, 151, 120, 1, CYAN);
+        if (!screen.dialogueFrame()) throw new AssertionError("Short speaker name");
+        paint(110, 173, 146, 17, CYAN);
+        if (screen.dialogueFrame()) throw new AssertionError("Bright map background");
+    }
+
     private void pan() {
         // A stationary background must not confirm a blocked cursor.
         Arrays.fill(screen.pixels, 0);
@@ -299,6 +316,7 @@ public final class TouchTargetTest {
         test.forecast();
         test.map();
         test.mapOverlays();
+        test.dialogueHold();
         test.pan();
     }
 }

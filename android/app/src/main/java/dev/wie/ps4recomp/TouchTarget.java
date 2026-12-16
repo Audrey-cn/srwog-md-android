@@ -375,6 +375,13 @@ final class TouchTarget {
         return PASS;
     }
 
+    // Both portrait styles have a cyan lower rail and a bright right corner.
+    // Requiring the nameplate as well rules out the weapon and status tables.
+    boolean dialogueFrame() {
+        return cyan(100, 151, 172, 13) > 95 && blue(110, 173, 146, 17) < 110
+                && cyan(256, 197, 100, 16) > 235 && cyan(346, 161, 36, 40) > 260;
+    }
+
     boolean radar() {
         return cyan(324, 13, 9, 9) > 23 && cyan(307, 32, 9, 9) > 22
                 && cyan(346, 33, 9, 9) > 12 && cyan(325, 54, 9, 9) > 8;
