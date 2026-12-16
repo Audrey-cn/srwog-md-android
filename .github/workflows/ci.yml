@@ -13,7 +13,8 @@ permissions:
 jobs:
   android-java-r8:
     name: Android SDK 35 / Java and R8 (asset-free)
-    runs-on: ubuntu-latest
+    # This job needs the preinstalled Android SDK and sdkmanager.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - name: Checkout
