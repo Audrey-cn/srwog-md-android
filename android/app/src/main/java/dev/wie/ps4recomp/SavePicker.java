@@ -81,7 +81,7 @@ final class SavePicker extends FrameLayout {
         this.leave = leave;
         setVisibility(GONE);
         setClickable(true);
-        setBackgroundColor(0xb3000815);
+        setBackgroundColor(0xb3091226);
         panel = new LinearLayout(context);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(20), dp(12), dp(20), dp(16));
@@ -91,7 +91,7 @@ final class SavePicker extends FrameLayout {
 
         LinearLayout head = line();
         heading = label("", 22, WHITE, true);
-        counter = label("", 14, CYAN, false);
+        counter = label("", 14, HudTheme.TEXT_MUTED, false);
         head.addView(heading, weighted());
         head.addView(counter);
         panel.addView(head, MATCH, dp(46));
@@ -131,9 +131,9 @@ final class SavePicker extends FrameLayout {
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
 
-    private ChamferDrawable plate(int top, int mid, int bottom, int stroke, boolean accent) {
-        ChamferDrawable d = new ChamferDrawable(dp(HudTheme.CHAMFER_DP), accent);
-        d.setPalette(top, mid, bottom, stroke);
+    private HudPlateDrawable plate(int top, int mid, int bottom, int stroke, boolean accent) {
+        HudPlateDrawable d = new HudPlateDrawable(dp(HudTheme.CHAMFER_DP));
+        d.setPalette(top, mid, bottom, stroke, accent ? CYAN : HudTheme.ICE);
         return d;
     }
 
@@ -153,6 +153,8 @@ final class SavePicker extends FrameLayout {
         v.setTextColor(color);
         v.setTextSize(size);
         v.setTypeface(bold ? HudTheme.TYPEFACE_BOLD : HudTheme.TYPEFACE);
+        float density = getResources().getDisplayMetrics().density;
+        v.setShadowLayer(1.5f * density, 0f, density, HudTheme.TEXT_SHADOW);
         return v;
     }
 
@@ -195,7 +197,8 @@ final class SavePicker extends FrameLayout {
         title.setSingleLine();
         title.setEllipsize(TextUtils.TruncateAt.END);
         line.addView(title, weighted());
-        line.addView(label(slot.fresh ? "＋" : timestamp(slot), 14, slot.fresh ? GOLD : CYAN, false));
+        line.addView(label(slot.fresh ? "＋" : timestamp(slot), 14,
+                slot.fresh ? GOLD : HudTheme.TEXT_MUTED, false));
         row.addView(line, MATCH, WRAP);
         TextView note = label(slot.details, 13, HudTheme.TEXT_MUTED, false);
         note.setMaxLines(2);

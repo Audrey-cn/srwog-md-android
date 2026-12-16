@@ -4,12 +4,9 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.drawable.InsetDrawable;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -38,8 +35,6 @@ import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
-import android.widget.LinearLayout;
-import android.widget.SeekBar;
 import android.widget.TextView;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -141,18 +136,18 @@ public class MainActivity extends SDLActivity {
 
     private FrameLayout overlayRoot;
     private FrameLayout handleZone;
-    private LinearLayout workshopBar;
+    private WorkshopDock workshopBar;
     private TacticalInput tacticalInput;
     private VirtualPadView virtualPad;
     private boolean virtualPadEnabled;
-    private LinearLayout padTransparency;
+    private HudGaugeBar padTransparency;
     private static final String KEY_PAD_TRANSPARENCY = "pad_transparency";
     private ImageView edgeAnchorView;
     private BeaconPulseView beaconPulseView;
     private TextView beaconBanner;
     private RadialCommandView radialView;
-    private TextView speedBadgeView;
-    private TextView autoSkipBadgeView;
+    private HudBadgeView speedBadgeView;
+    private HudBadgeView autoSkipBadgeView;
     private FeatheredCoachView coachBar;
     private FeedbackOverlayView feedbackView;
 
@@ -411,19 +406,10 @@ public class MainActivity extends SDLActivity {
     // Native Aged Banpresto Mecha Overlay + 3-Tier Touch Guide
     // =========================================================================
 
-    private TextView newStatusBadge() {
-        TextView badge = new TextView(this);
-        badge.setGravity(Gravity.CENTER);
+    private HudBadgeView newStatusBadge() {
+        HudBadgeView badge = new HudBadgeView(this);
         badge.setTextSize(15);
-        badge.setTextColor(HudTheme.GOLD);
-        badge.setTypeface(HudTheme.TYPEFACE_BOLD);
-        badge.setSingleLine();
-        badge.setAutoSizeTextTypeUniformWithConfiguration(11, 15, 1,
-                android.util.TypedValue.COMPLEX_UNIT_SP);
-        ChamferDrawable plate = new ChamferDrawable(dp(HudTheme.CHAMFER_DP), false);
-        plate.setPalette(HudTheme.PLATE_TOP, HudTheme.PLATE_MID, HudTheme.PLATE_BOTTOM, HudTheme.BORDER);
-        badge.setBackground(new InsetDrawable(plate, dp(1), dp(8), dp(1), dp(8)));
-        badge.setPadding(dp(10), dp(7), dp(10), dp(7));
+        badge.setTextColor(HudTheme.TEXT);
         badge.setVisibility(View.GONE);
         return badge;
     }
@@ -551,9 +537,9 @@ public class MainActivity extends SDLActivity {
         beaconBanner.setTypeface(HudTheme.TYPEFACE);
         beaconBanner.setShadowLayer(dpf(2f), 0f, dpf(1f), 0xcc040814);
         beaconBanner.setPadding(dp(12), dp(6), dp(12), dp(6));
-        ChamferDrawable bannerBg = new ChamferDrawable(dp(HudTheme.CHAMFER_DP), true);
+        HudPlateDrawable bannerBg = new HudPlateDrawable(dp(HudTheme.CHAMFER_DP));
         bannerBg.setPalette(HudTheme.PLATE_SOFT_TOP, HudTheme.PLATE_SOFT_MID,
-                HudTheme.PLATE_SOFT_BOTTOM, HudTheme.BORDER_SOFT);
+                HudTheme.PLATE_SOFT_BOTTOM, HudTheme.BORDER_SOFT, HudTheme.ICE);
         beaconBanner.setBackground(bannerBg);
         beaconBanner.setClickable(false);
         beaconBanner.setFocusable(false);
@@ -577,6 +563,7 @@ public class MainActivity extends SDLActivity {
         overlayRoot.addView(speedBadgeView, badgeLp);
 
         autoSkipBadgeView = newStatusBadge();
+        autoSkipBadgeView.setTextColor(AMBER_GOLD);
         autoSkipBadgeView.setText("自動跳過");
         autoSkipBadgeView.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
@@ -627,79 +614,28 @@ public class MainActivity extends SDLActivity {
     }
 
     private void buildPadTransparency() {
-        padTransparency = new LinearLayout(this);
-        padTransparency.setGravity(Gravity.CENTER_VERTICAL);
-        padTransparency.setClickable(true);
-        padTransparency.setPadding(dp(16), 0, dp(10), 0);
-        ChamferDrawable background = new ChamferDrawable(dp(HudTheme.CHAMFER_DP), true);
-        background.setPalette(HudTheme.PLATE_TOP, HudTheme.PLATE_MID, HudTheme.PLATE_BOTTOM,
-                HudTheme.CYAN);
-        padTransparency.setBackground(background);
-        TextView value = new TextView(this);
-        value.setTextColor(STEEL_TEXT);
-        value.setTypeface(HudTheme.TYPEFACE);
-        value.setSingleLine();
-        value.setAutoSizeTextTypeUniformWithConfiguration(10, 15, 1,
-                android.util.TypedValue.COMPLEX_UNIT_SP);
-        padTransparency.addView(value, new LinearLayout.LayoutParams(dp(92), dp(40)));
-        value.setGravity(Gravity.CENTER_VERTICAL);
-        SeekBar slider = new SeekBar(this);
-        slider.setContentDescription("虛擬按鍵透明度");
-        slider.setMax(85);
-        slider.setProgressTintList(ColorStateList.valueOf(HudTheme.CYAN));
-        slider.setThumbTintList(ColorStateList.valueOf(HudTheme.GOLD));
-        slider.setProgressBackgroundTintList(ColorStateList.valueOf(HudTheme.SLIDER_TRACK));
-        slider.setProgress(guidePrefs.getInt(KEY_PAD_TRANSPARENCY, 35));
-        SeekBar.OnSeekBarChangeListener listener = new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int level, boolean fromUser) {
+        int initial = guidePrefs.getInt(KEY_PAD_TRANSPARENCY, 35);
+        padTransparency = new HudGaugeBar(this, initial, new HudGaugeBar.Listener() {
+            @Override public void onChanged(int level) {
                 virtualPad.setAlpha(1f - level / 100f);
-                value.setText("透明度 " + level + "%");
             }
-            @Override public void onStartTrackingTouch(SeekBar bar) {}
-            @Override public void onStopTrackingTouch(SeekBar bar) {
-                guidePrefs.edit().putInt(KEY_PAD_TRANSPARENCY, bar.getProgress()).apply();
+            @Override public void onReleased(int level) {
+                guidePrefs.edit().putInt(KEY_PAD_TRANSPARENCY, level).apply();
             }
-        };
-        slider.setOnSeekBarChangeListener(listener);
-        listener.onProgressChanged(slider, slider.getProgress(), false);
-        padTransparency.addView(slider, new LinearLayout.LayoutParams(0, dp(48), 1f));
-        // Anchored bottom-left so the fixed geometry of the right-hand wheel never collides
-        // with this card (the old bottom-right anchor forced the wheel to shift when the pad
-        // was toggled). It clears the left dpad/stick hit areas by ~5dp on 20:9 screens.
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(296), dp(48),
-                Gravity.START | Gravity.BOTTOM);
-        lp.leftMargin = dp(18);
-        lp.bottomMargin = dp(10);
+        });
+        virtualPad.setAlpha(1f - initial / 100f);
+        // Top center-right safe zone: clear of the bottom-left portrait frame, the left
+        // dpad/stick cluster, the top-right radar arc and the fixed radial wheel geometry.
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(303), dp(48),
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        lp.topMargin = dp(6);
+        padTransparency.setTranslationX(dpf(48f));
         padTransparency.setVisibility(View.GONE);
         overlayRoot.addView(padTransparency, lp);
     }
 
     private void buildWorkshopBar() {
-        workshopBar = new LinearLayout(this);
-        workshopBar.setVisibility(View.GONE);
-        workshopBar.setGravity(Gravity.CENTER);
-        addWorkshopAction("上一機", PAD_L1);
-        addWorkshopAction("−", 0x80);
-        addWorkshopAction("＋", 0x20);
-        addWorkshopAction("下一機", PAD_R1);
-        addWorkshopAction("返回", PAD_CROSS);
-        addWorkshopAction("確定", PAD_CIRCLE);
-        addWorkshopAction("收起", 0);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                Math.min(dp(462), getResources().getDisplayMetrics().widthPixels - dp(24)), dp(48),
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        lp.bottomMargin = dp(4);
-        overlayRoot.addView(workshopBar, lp);
-    }
-
-    private void addWorkshopAction(String label, int key) {
-        TextView action = newStatusBadge();
-        action.setText(label);
-        action.setVisibility(View.VISIBLE);
-        action.setPadding(dp(5), 0, dp(5), 0);
-        action.setTextColor(key == PAD_CIRCLE ? HudTheme.GOLD : HudTheme.CYAN);
-        action.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        workshopBar = new WorkshopDock(this, (index, key) -> {
             if (key == 0) {
                 workshopBar.setVisibility(View.GONE);
                 updateCoachBar(false);
@@ -707,7 +643,12 @@ public class MainActivity extends SDLActivity {
                 nativePulseButton(key);
             }
         });
-        workshopBar.addView(action, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        workshopBar.setVisibility(View.GONE);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        lp.bottomMargin = dp(4);
+        overlayRoot.addView(workshopBar, lp);
     }
 
     private FrameLayout.LayoutParams handleLayout(int scene) {
@@ -1145,16 +1086,16 @@ public class MainActivity extends SDLActivity {
             textPaint.setTypeface(HudTheme.TYPEFACE);
             textPaint.setTextSize(sp(13f));
             textPaint.setLetterSpacing(0.05f);
-            textPaint.setShadowLayer(dpf(1.5f), 0f, dpf(1f), 0xcc030510);
+            textPaint.setShadowLayer(dpf(1.5f), 0f, dpf(1f), HudTheme.TEXT_SHADOW);
 
             checkPaint.setColor(AMBER_GOLD);
             checkPaint.setTypeface(HudTheme.TYPEFACE);
             checkPaint.setTextSize(sp(13f));
             checkPaint.setLetterSpacing(0.05f);
             checkPaint.setFakeBoldText(true);
-            checkPaint.setShadowLayer(dpf(2f), 0f, dpf(1f), 0xcc030510);
+            checkPaint.setShadowLayer(dpf(1.5f), 0f, dpf(1f), HudTheme.TEXT_SHADOW);
 
-            sepPaint.setColor(0x668bcfff);
+            sepPaint.setColor(0x669fb9cd);
             sepPaint.setTypeface(HudTheme.TYPEFACE);
             sepPaint.setTextSize(sp(13f));
         }
@@ -1176,12 +1117,12 @@ public class MainActivity extends SDLActivity {
                 lastW = w;
                 bgPaint.setShader(new LinearGradient(
                         0, 0, w, 0,
-                        new int[]{0x00101630, 0x8a121836, 0x9e151d42, 0x8a121836, 0x00101630},
+                        new int[]{0x000b1428, 0x8a16244a, 0x9e1c2d55, 0x8a16244a, 0x000b1428},
                         new float[]{0.08f, 0.24f, 0.50f, 0.76f, 0.92f},
                         Shader.TileMode.CLAMP));
                 linePaint.setShader(new LinearGradient(
                         0, 0, w, 0,
-                        new int[]{0x006e9cd6, 0x557eaee8, 0x7794c4ff, 0x557eaee8, 0x006e9cd6},
+                        new int[]{0x006b8aa4, 0x557f9db5, 0x779fb9cd, 0x557f9db5, 0x006b8aa4},
                         new float[]{0.14f, 0.30f, 0.50f, 0.70f, 0.86f},
                         Shader.TileMode.CLAMP));
                 linePaint.setStrokeWidth(dpf(0.8f));
@@ -1358,6 +1299,10 @@ public class MainActivity extends SDLActivity {
                 canvas.drawPath(tabPath, tabBgPaint);
                 canvas.drawPath(tabPath, tabBorderPaint);
                 float ty = cy - (tabTextPaint.descent() + tabTextPaint.ascent()) * 0.5f;
+                tabTextPaint.setColor(0xff040814);
+                tabTextPaint.setAlpha(Math.round(p * 204f));
+                canvas.drawText(backLabel, tx + dp(12), ty + dpf(1f), tabTextPaint);
+                tabTextPaint.setColor((txA << 24) | (HudTheme.TEXT & 0xffffff));
                 canvas.drawText(backLabel, tx + dp(12), ty, tabTextPaint);
             }
         }
@@ -1389,8 +1334,8 @@ public class MainActivity extends SDLActivity {
         private final RectF holdRectF = new RectF();
         private final Path glintPath = new Path();
         private final Path chevronPath = new Path();
-        private final ChamferDrawable confirmYesBg;
-        private final ChamferDrawable confirmNoBg;
+        private final HudPlateDrawable confirmYesBg;
+        private final HudPlateDrawable confirmNoBg;
 
         private ValueAnimator anim;
         private ValueAnimator snapAnim;
@@ -1439,12 +1384,12 @@ public class MainActivity extends SDLActivity {
             confirmTextPaint.setTextAlign(Paint.Align.CENTER);
             confirmTextPaint.setLetterSpacing(0.05f);
 
-            confirmYesBg = new ChamferDrawable(dp(HudTheme.CHAMFER_DP), true);
+            confirmYesBg = new HudPlateDrawable(dp(HudTheme.CHAMFER_DP));
             confirmYesBg.setPalette(HudTheme.DANGER_TOP, HudTheme.DANGER_MID,
-                    HudTheme.DANGER_BOTTOM, HudTheme.DANGER);
-            confirmNoBg = new ChamferDrawable(dp(HudTheme.CHAMFER_DP), true);
+                    HudTheme.DANGER_BOTTOM, HudTheme.DANGER, HudTheme.GOLD);
+            confirmNoBg = new HudPlateDrawable(dp(HudTheme.CHAMFER_DP));
             confirmNoBg.setPalette(HudTheme.PLATE_SOFT_TOP, HudTheme.PLATE_SOFT_MID,
-                    HudTheme.PLATE_SOFT_BOTTOM, HudTheme.BORDER_SOFT);
+                    HudTheme.PLATE_SOFT_BOTTOM, HudTheme.BORDER_SOFT, HudTheme.ICE);
         }
 
         boolean isShowingOrOpening() {
@@ -1805,11 +1750,15 @@ public class MainActivity extends SDLActivity {
                 float ex = confirmChipX(i), ey = confirmChipY();
                 dstRect.set((int) (ex - dp(50)), (int) (ey - dp(22)),
                         (int) (ex + dp(50)), (int) (ey + dp(22)));
-                ChamferDrawable bg = (i == 0) ? confirmYesBg : confirmNoBg;
+                HudPlateDrawable bg = (i == 0) ? confirmYesBg : confirmNoBg;
                 bg.setBounds(dstRect);
                 bg.draw(canvas);
-                confirmTextPaint.setColor(i == 0 ? HudTheme.DANGER_TEXT : STEEL_TEXT);
                 float ty = ey - (confirmTextPaint.descent() + confirmTextPaint.ascent()) * 0.5f;
+                confirmTextPaint.setColor(0xff040814);
+                confirmTextPaint.setAlpha(204);
+                canvas.drawText(exitLabels[i], ex, ty + dpf(1.1f), confirmTextPaint);
+                confirmTextPaint.setColor(i == 0 ? HudTheme.DANGER_TEXT : STEEL_TEXT);
+                confirmTextPaint.setAlpha(255);
                 canvas.drawText(exitLabels[i], ex, ty, confirmTextPaint);
             }
         }
