@@ -4,6 +4,7 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -39,6 +40,7 @@ import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -60,7 +62,7 @@ import org.libsdl.app.SDLActivity;
  *     self-graduating feathered bottom strip, tactile crosshair ripple + CLOCK_TICK haptics +
  *     left-edge translucent back pull-tab).
  *   * Full Bluetooth/USB gamepad preservation with bidirectional Touch <-> Gamepad auto-hide.
- *   * Zero console button glyphs anywhere in touch UI.
+ *   * The optional virtual pad uses the same positional layout as the physical controller.
  */
 public class MainActivity extends SDLActivity {
     // M1d Stage1: SurfaceHolder lifecycle is the ONLY authoritative source for g_surface_fresh.
@@ -142,6 +144,10 @@ public class MainActivity extends SDLActivity {
     private FrameLayout handleZone;
     private LinearLayout workshopBar;
     private TacticalInput tacticalInput;
+    private VirtualPadView virtualPad;
+    private boolean virtualPadEnabled;
+    private LinearLayout padTransparency;
+    private static final String KEY_PAD_TRANSPARENCY = "pad_transparency";
     private ImageView edgeAnchorView;
     private BeaconPulseView beaconPulseView;
     private TextView beaconBanner;
@@ -278,7 +284,7 @@ public class MainActivity extends SDLActivity {
             closeAllPanelsImmediate();
             lastBackPressedAt = -1;
             nativeSetDirectTouchSuppressed(true);
-        }, () -> nativeSetDirectTouchSuppressed(gamepadAttached));
+        }, () -> nativeSetDirectTouchSuppressed(gamepadAttached || virtualPadEnabled));
         addContentView(savePicker, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         applyEffectiveSpeedAndBadges(false);
@@ -428,6 +434,10 @@ public class MainActivity extends SDLActivity {
         overlayRoot.setClickable(false);
         overlayRoot.setFocusable(false);
 
+        virtualPad = new VirtualPadView(this, controller::virtualInput);
+        overlayRoot.addView(virtualPad, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         // Layer 0: Tier 3 tactile feedback (tap crosshair ripple & left-edge back pull-tab).
         feedbackView = new FeedbackOverlayView(this);
         overlayRoot.addView(feedbackView, new FrameLayout.LayoutParams(
@@ -506,7 +516,7 @@ public class MainActivity extends SDLActivity {
                             if (currentSceneState != SCENE_HIDDEN) {
                                 // The invisible swipe margin overlaps the right end of long rows.
                                 // Keep the visible handle and intentional swipes for the wheel.
-                                if (inMargin && !moved && tacticalInput != null
+                                if (!virtualPadEnabled && inMargin && !moved && tacticalInput != null
                                         && ev.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
                                         && ev.getEventTime() - ev.getDownTime() < FloatingStick.TAP_MS
                                         && Math.hypot(ev.getRawX() - downX, ev.getRawY() - downY)
@@ -584,6 +594,8 @@ public class MainActivity extends SDLActivity {
         overlayRoot.addView(radialView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        buildPadTransparency();
+
         // Layer 6: Tier 2 self-graduating translucent feathered bottom guide strip (24dp).
         // Starts GONE during boot/movies/title; reveals cleanly once SCENE_GAMEPLAY_MAP begins.
         coachBar = new FeatheredCoachView(this);
@@ -601,6 +613,59 @@ public class MainActivity extends SDLActivity {
 
     private void cancelTacticalInput() {
         if (tacticalInput != null) tacticalInput.cancel();
+        if (virtualPadEnabled && virtualPad != null) virtualPad.releaseAll();
+    }
+
+    private void toggleVirtualPad() {
+        cancelTacticalInput();
+        trackGameplayTouch = false;
+        virtualPadEnabled = !virtualPadEnabled;
+        virtualPad.setVisibility(virtualPadEnabled ? View.VISIBLE : View.GONE);
+        updateCoachBar(true);
+        radialView.invalidate();
+    }
+
+    private void buildPadTransparency() {
+        padTransparency = new LinearLayout(this);
+        padTransparency.setGravity(Gravity.CENTER_VERTICAL);
+        padTransparency.setClickable(true);
+        padTransparency.setPadding(dp(16), 0, dp(10), 0);
+        ChamferDrawable background = new ChamferDrawable(dp(9), true);
+        background.setPalette(0xf018365c, 0xfa08172d, CommandPainter.CYAN);
+        padTransparency.setBackground(background);
+        TextView value = new TextView(this);
+        value.setTextColor(STEEL_TEXT);
+        value.setSingleLine();
+        value.setAutoSizeTextTypeUniformWithConfiguration(10, 15, 1,
+                android.util.TypedValue.COMPLEX_UNIT_SP);
+        padTransparency.addView(value, new LinearLayout.LayoutParams(dp(92), dp(40)));
+        value.setGravity(Gravity.CENTER_VERTICAL);
+        SeekBar slider = new SeekBar(this);
+        slider.setContentDescription("虛擬按鍵透明度");
+        slider.setMax(85);
+        slider.setProgressTintList(ColorStateList.valueOf(CommandPainter.CYAN));
+        slider.setThumbTintList(ColorStateList.valueOf(CommandPainter.GOLD));
+        slider.setProgressBackgroundTintList(ColorStateList.valueOf(0xff587998));
+        slider.setProgress(guidePrefs.getInt(KEY_PAD_TRANSPARENCY, 35));
+        SeekBar.OnSeekBarChangeListener listener = new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int level, boolean fromUser) {
+                virtualPad.setAlpha(1f - level / 100f);
+                value.setText("透明度 " + level + "%");
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                guidePrefs.edit().putInt(KEY_PAD_TRANSPARENCY, bar.getProgress()).apply();
+            }
+        };
+        slider.setOnSeekBarChangeListener(listener);
+        listener.onProgressChanged(slider, slider.getProgress(), false);
+        padTransparency.addView(slider, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(296), dp(48),
+                Gravity.END | Gravity.BOTTOM);
+        lp.rightMargin = dp(18);
+        lp.bottomMargin = dp(12);
+        padTransparency.setVisibility(View.GONE);
+        overlayRoot.addView(padTransparency, lp);
     }
 
     private void buildWorkshopBar() {
@@ -806,7 +871,10 @@ public class MainActivity extends SDLActivity {
 
     private void updateCoachBar(boolean radialOpen) {
         if (coachBar == null) return;
-        if (gamepadAttached || (workshopBar != null && workshopBar.getVisibility() == View.VISIBLE)) {
+        virtualPad.setWheelOpen(radialOpen && virtualPadEnabled);
+        padTransparency.setVisibility(radialOpen && virtualPadEnabled && !gamepadAttached
+                && !radialView.confirmExit ? View.VISIBLE : View.GONE);
+        if (virtualPadEnabled || gamepadAttached || (workshopBar != null && workshopBar.getVisibility() == View.VISIBLE)) {
             coachBar.setVisibility(View.GONE);
             return;
         }
@@ -1291,7 +1359,8 @@ public class MainActivity extends SDLActivity {
     private final class RadialCommandView extends View {
         // 0: 2x/Smart Speed | 1: Skip Scene | 2: Global Command | 3: Unit Status | 4: Cycle Unit (L1/R1)
         // 5: Auto-Skip Battle (ON/OFF) | 6: Display Scale (Stretch -> Smart -> 16:9)
-        private static final int WING_COUNT = 8;
+        // 7: Workshop | 8: Virtual controller
+        private static final int WING_COUNT = 9;
         private static final int VISIBLE_SLOTS = 5;
         private static final float MAX_SCROLL = (float) (WING_COUNT - VISIBLE_SLOTS);
         private final CommandPainter commands = new CommandPainter(dpf(1), sp(1));
@@ -1439,6 +1508,7 @@ public class MainActivity extends SDLActivity {
                     if (holdingHub && holdProgress >= 0.99f) {
                         holdingHub = false;
                         confirmExit = true;
+                        updateCoachBar(true);
                         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                         invalidate();
                     }
@@ -1462,6 +1532,7 @@ public class MainActivity extends SDLActivity {
         }
 
         private float hubY() {
+            if (virtualPadEnabled) return Math.min(getHeight() * .59f, (getHeight() - dp(54)) * .52f);
             return getHeight() * 0.590f;
         }
 
@@ -1471,6 +1542,9 @@ public class MainActivity extends SDLActivity {
 
         private float radiusY() {
             float cy = hubY();
+            if (virtualPadEnabled) {
+                return Math.min(dp(166), Math.min(cy - dp(38), getHeight() - cy - dp(96)));
+            }
             float maxUp = Math.max(dp(92), cy - dp(92));      // clean air gap below top-right radar
             float maxDown = Math.max(dp(92), getHeight() - cy - dp(40)); // clears bottom guide bar
             return Math.min(Math.min(maxUp, maxDown), dp(166));
@@ -1548,11 +1622,13 @@ public class MainActivity extends SDLActivity {
                     if (displayScaleMode == SCALE_FIT_16X9) return "原生 16:9";
                     return displayScaleMode == SCALE_SMART ? "畫面智能" : "畫面全屏";
                 case 7: return workshopBar.getVisibility() == View.VISIBLE ? "收起整備" : "整備操作";
+                case 8: return virtualPadEnabled ? "虛擬按鍵 開" : "虛擬按鍵 關";
                 default: throw new IllegalArgumentException("Unknown command");
             }
         }
 
         private int wingAccent(int i) {
+            if (i == 8 && virtualPadEnabled) return CommandPainter.CYAN;
             if (i == 7 && workshopBar.getVisibility() == View.VISIBLE) return CommandPainter.CYAN;
             if ((i == 0 && speedMode == SPEED_MODE_2X) || (i == 5 && autoSkipBattle)
                     || (i == 6 && displayScaleMode == SCALE_FIT_16X9)) return CommandPainter.GOLD;
@@ -1870,6 +1946,7 @@ public class MainActivity extends SDLActivity {
                             return true;
                         }
                         confirmExit = false;
+                        updateCoachBar(true);
                         invalidate();
                         return true;
                     }
@@ -1904,7 +1981,10 @@ public class MainActivity extends SDLActivity {
             if (wheelDragging) wheelScroll = downScroll;
             wheelDragging = false;
             hot = -1;
-            confirmExit = false;
+            if (confirmExit) {
+                confirmExit = false;
+                updateCoachBar(isShowingOrOpening());
+            }
             cancelHold();
             invalidate();
         }
@@ -1938,6 +2018,10 @@ public class MainActivity extends SDLActivity {
                 case 6: // 畫面比例三態循環（全屏 -> 智能 -> 原生 16:9，保持選單展開即時看效果）
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     cycleDisplayScale();
+                    return;
+                case 8:
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    toggleVirtualPad();
                     return;
                 case 7:
                     workshopBar.setVisibility(workshopBar.getVisibility() == View.VISIBLE
@@ -1994,6 +2078,7 @@ public class MainActivity extends SDLActivity {
             lastBackPressedAt = -1;
             if (radialView.confirmExit) {
                 radialView.confirmExit = false;
+                updateCoachBar(true);
                 radialView.invalidate();
             } else {
                 closeRadial();
@@ -2037,6 +2122,13 @@ public class MainActivity extends SDLActivity {
         if (gamepadAttached && action == MotionEvent.ACTION_DOWN
                 && (src & InputDevice.SOURCE_TOUCHSCREEN) == InputDevice.SOURCE_TOUCHSCREEN) {
             setOverlayHidden(false);
+        }
+
+        // The full-screen pad absorbs even empty space below the wheel, badges
+        // and workshop. Never start tactical gestures or forward touches to SDL.
+        if (virtualPadEnabled) {
+            if (!gamepadAttached) super.dispatchTouchEvent(ev);
+            return true;
         }
 
         boolean overHandle = isTouchInsideView(handleZone, ev.getRawX(), ev.getRawY());
