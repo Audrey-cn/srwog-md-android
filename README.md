@@ -34,6 +34,7 @@
 | 操作 | 用法 |
 |---|---|
 | 标准手柄 | 使用 Android 原生手柄模式。按实体位置映射，下 A＝×、右 B＝○、左 X＝□、上 Y＝△。Start 对应 OPTIONS，Select 对应触摸板按下。支持十字键、双摇杆、L1/R1、模拟 L2/R2 和 L3/R3。触屏可随时接管。 |
+| 虚拟按键 | 默认关闭。打开右侧轮盘，向上滑到第 9 项「虛擬按鍵」。开启后在轮盘下方调整透明度，收起轮盘即可使用固定布局的双摇杆和按键。支持同时按键。游戏画面的点击、双击、长按和拖动手势暂停，关闭后恢复。 |
 | 双击确认 | 在游戏画面同一位置快速轻点两次，直接按一次 ○，无需对准光标。第一下若已确认，第二下不会再确认。要改选其他行，请先单击，等高亮移到该行再点。 |
 | 地图与摇杆 | 单击以手指按下的位置为准。点当前光标或其边缘相当于按 ○，点其他机体或地格会先移动光标，到位后确认。按住画面任意位置设定隐形左摇杆中心，拖动控制方向，回到中心或松手停止。拖动后松手不会确认。 |
 | 菜单与武器 | 地图指令、整备主菜单、战斗行动和武器列表支持整行点击。点其他行只移动高亮，点高亮行相当于按 ○。辅助机体与反击的行动菜单都能直接点选「变更武器」。灰色项目可查看，能否使用由游戏判定。 |
@@ -52,6 +53,7 @@ Vulkan 対応の Android 8.0 以上の ARM64 端末が対象です。ご自身�
 | 項目 | 操作方法 |
 |---|---|
 | ゲームパッド | Android 標準のゲームパッドモードを使います。下の A は ×、右の B は ○、左の X は □、上の Y は △ です。Start は OPTIONS、Select はタッチパッドの押し込みに対応します。方向キー、左右スティック、L1/R1、アナログ L2/R2、L3/R3 が使えます。画面に触れるとタッチ操作に戻ります。 |
+| バーチャルパッド | 初期設定はオフです。右のホイールを上にスワイプし、9 番目の「虛擬按鍵」をオンにします。ホイールの下で透明度を調整し、閉じると固定配置の左右スティックとボタンで操作できます。同時押しに対応します。オフにすると画面タップ、ダブルタップ、長押し、ドラッグ操作に戻ります。 |
 | ダブルタップで決定 | ゲーム画面の同じ場所を素早く2回タップすると、カーソルの位置にかかわらず ○ を1回押せます。最初のタップで決定した場合、2回目は無効です。別の行を選ぶには、1回タップしてハイライトが移ってから、もう一度タップします。 |
 | マップとスティック | タップは最初に指が触れた位置で判定します。カーソルの中央や縁をタップすると ○ で決定します。別の機体やマスでは、カーソルが移動してから決定します。画面に触れた位置が見えない左スティックの中心です。ドラッグで移動し、中心に戻すか指を離すと止まります。ドラッグ後に指を離しても決定されません。 |
 | メニューと武器 | マップコマンド、インターミッションのメインメニュー、戦闘時の行動選択、武器一覧では行のどこでもタップできます。別の行をタップすると選択が移り、選択中の行をタップすると ○ で決定します。援護機と反撃の行動メニューでは「武器変更」を直接タップできます。グレーの武器も詳細を確認できますが、使用条件はゲームに従います。 |
@@ -70,6 +72,7 @@ Vulkan을 지원하는 Android 8.0 이상 ARM64 기기가 필요합니다. 정�
 | 항목 | 조작법 |
 |---|---|
 | 게임패드 | Android 표준 게임패드 모드를 사용하세요. 아래 A는 ×, 오른쪽 B는 ○, 왼쪽 X는 □, 위 Y는 △입니다. Start는 OPTIONS, Select는 터치패드 클릭에 해당합니다. 방향키, 양쪽 스틱, L1/R1, 아날로그 L2/R2, L3/R3을 지원합니다. 화면을 터치하면 터치 조작으로 돌아갑니다. |
+| 가상 패드 | 기본값은 꺼짐입니다. 오른쪽 휠을 위로 밀어 9번째 항목인 ‘虛擬按鍵’을 켜세요. 휠 아래에서 투명도를 조절하고 휠을 닫으면 고정된 두 스틱과 버튼을 사용할 수 있습니다. 여러 버튼을 동시에 누를 수 있습니다. 끄면 게임 화면 탭, 두 번 탭, 길게 누르기, 드래그가 다시 작동합니다. |
 | 두 번 탭해 확정 | 게임 화면의 같은 곳을 빠르게 두 번 탭하면 커서 위치와 관계없이 ○ 버튼을 한 번 누릅니다. 첫 탭으로 이미 확정했다면 두 번째 탭은 무시됩니다. 다른 행을 선택하려면 한 번 탭하고 강조 표시가 옮겨간 뒤 다시 탭하세요. |
 | 지도와 스틱 | 처음 손가락이 닿은 위치를 기준으로 탭을 인식합니다. 커서의 가운데나 가장자리를 탭하면 ○ 버튼을 누른 것처럼 선택이 확정됩니다. 다른 기체나 칸을 탭하면 커서가 이동한 뒤 선택이 확정됩니다. 화면에 처음 손가락을 댄 곳이 보이지 않는 왼쪽 스틱의 중심입니다. 드래그하면 이동하고, 중심으로 돌아오거나 손을 떼면 멈춥니다. 드래그 후 손을 떼도 선택이 확정되지 않습니다. |
 | 메뉴와 무기 | 맵 명령, 인터미션 메인 메뉴, 전투 행동 선택, 무기 목록에서는 행 전체를 탭할 수 있습니다. 다른 행을 탭하면 강조 표시만 이동하고, 강조된 행을 탭하면 ○ 버튼처럼 선택이 확정됩니다. 지원 기체와 반격 행동 메뉴에서 무기 변경을 직접 탭할 수 있습니다. 회색 항목도 살펴볼 수 있으며 사용 가능 여부는 게임에서 결정합니다. |
@@ -88,6 +91,7 @@ Use a Vulkan-capable ARM64 device running Android 8.0 or later. Supply your own 
 | Control | How to use it |
 |---|---|
 | Standard gamepad | Use Android gamepad mode. Buttons follow physical positions. Bottom A = ×, right B = ○, left X = □, top Y = △. Start maps to OPTIONS and Select to the touchpad click. The D-pad, both sticks, L1/R1, analog L2/R2 and L3/R3 are supported. Touch the screen to return to touch controls. |
+| Virtual controller | Off by default. Swipe up in the right wheel to turn on item 9, **虛擬按鍵**. Adjust transparency below the wheel, then close it to use the fixed twin sticks and buttons. You can hold multiple buttons together. Turn it off to restore taps, double taps, holds and drags on the game screen. |
 | Double-tap to confirm | Double-tap the same spot on the game screen to press ○ once, even away from the cursor. If the first tap already confirmed, the second is ignored. To choose a different row, tap it once and wait for the highlight to move before tapping again. |
 | Map and left stick | Taps use the point where your finger first touches the screen. Tap the cursor or its edge to press ○. Tap another unit or tile to move the cursor and confirm on arrival. Touch anywhere on the game surface to set the center of an invisible analog stick. Drag to steer. Return to center or lift to stop. Lifting after a drag never confirms. |
 | Menus and weapons | Tap anywhere along a row in the map commands, main intermission menu, battle actions or weapon list. Tapping another row only moves the highlight. Tap the highlighted row to confirm with ○. Tap Change Weapon in either the support unit or counterattack action menu. You can inspect grey entries. The game determines which ones are available. |
