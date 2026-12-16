@@ -1,6 +1,10 @@
+// Use Google's Central mirror first on shared runners to avoid Maven Central rate limits.
 pluginManagement {
     repositories {
         google()
+        if (System.getenv('GITHUB_ACTIONS') == 'true') {
+            maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+        }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -10,6 +14,9 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        if (System.getenv('GITHUB_ACTIONS') == 'true') {
+            maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+        }
         mavenCentral()
     }
 }
