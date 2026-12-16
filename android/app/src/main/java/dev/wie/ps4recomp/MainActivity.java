@@ -666,6 +666,10 @@ public class MainActivity extends SDLActivity {
             handleZone.setLayoutParams(handleLayout(nextState));
         }
         currentSceneState = nextState;
+        if ((nextState == SCENE_HIDDEN || nextState == SCENE_BATTLE_3D)
+                && workshopBar != null && workshopBar.getVisibility() == View.VISIBLE) {
+            workshopBar.setVisibility(View.GONE);
+        }
         mainHandler.removeCallbacks(anchorIdleRecessTask);
         if (nextState == SCENE_GAMEPLAY_MAP) {
             anchorRecessed = false;
@@ -819,8 +823,16 @@ public class MainActivity extends SDLActivity {
     private void updateCoachBar(boolean radialOpen) {
         if (coachBar == null) return;
         virtualPad.setWheelOpen(radialOpen && virtualPadEnabled);
-        padTransparency.setVisibility(radialOpen && virtualPadEnabled && !gamepadAttached
-                && !radialView.confirmExit ? View.VISIBLE : View.GONE);
+        boolean showGauge = radialOpen && virtualPadEnabled && !gamepadAttached
+                && !radialView.confirmExit;
+        int gaugeVisibility = showGauge ? View.VISIBLE : View.GONE;
+        boolean gaugeChanged = padTransparency.getVisibility() != gaugeVisibility;
+        padTransparency.setVisibility(gaugeVisibility);
+        if (gaugeChanged) {
+            // The gauge occupies the top-centre safe zone; hide the status badges
+            // while it is shown and restore them as soon as it closes.
+            applyEffectiveSpeedAndBadges(true);
+        }
         if (virtualPadEnabled || gamepadAttached || (workshopBar != null && workshopBar.getVisibility() == View.VISIBLE)) {
             coachBar.setVisibility(View.GONE);
             return;
@@ -928,8 +940,11 @@ public class MainActivity extends SDLActivity {
                 appliedSpeedMult = 1;
             }
         }
-        final boolean showSpeed = speedMode != SPEED_MODE_1X;
-        final boolean showAutoSkip = autoSkipBattle && (currentSceneState != SCENE_HIDDEN);
+        final boolean gaugeVisible = padTransparency != null
+                && padTransparency.getVisibility() == View.VISIBLE;
+        final boolean showSpeed = speedMode != SPEED_MODE_1X && !gaugeVisible;
+        final boolean showAutoSkip = autoSkipBattle && (currentSceneState != SCENE_HIDDEN)
+                && !gaugeVisible;
         if (speedBadgeView != null) {
             if (showSpeed) {
                 boolean smart = speedMode == SPEED_MODE_SMART;
@@ -1956,7 +1971,7 @@ public class MainActivity extends SDLActivity {
                 case 0: // 三态变速循环: 1x 常规 -> 智能(地图1x/战斗2x) -> 全程 2x
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     cycleSpeedMode();
-                    break;
+                    return;
                 case 1: // Dialogue can share the 3D scene flag with battle playback.
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     nativePulseButton(PAD_R1 | PAD_OPTIONS);
