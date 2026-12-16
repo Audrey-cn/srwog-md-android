@@ -18,7 +18,7 @@ public final class FloatingStickTest {
         stick.begin(400, 500);
         stick.move(408, 499);
         expect(128, 128, false);
-        stick.move(456, 500);
+        stick.move(464, 500);
         expect(192, 128, true);
         stick.move(496, 500);
         expect(255, 128, true);
@@ -44,5 +44,27 @@ public final class FloatingStickTest {
         expect(128, 128, false);
     }
 
-    public static void main(String[] args) { new FloatingStickTest().check(); }
+    private void y700() {
+        FloatingStick pad = new FloatingStick(2.75f, (a, b) -> { x = a; y = b; });
+        pad.begin(1520, 950);
+        pad.move(1564, 950);
+        if (pad.dragged() || !pad.isTap(1564, 950, 499) || x != 128 || y != 128)
+            throw new AssertionError("44 px drift should still tap");
+        if (pad.isTap(1565, 950, 100) || pad.isTap(1520, 950, 500))
+            throw new AssertionError("Release slop or time limit ignored");
+        pad.move(1552, 982);
+        pad.move(1520, 950);
+        if (!pad.dragged() || pad.isTap(1520, 950, 120))
+            throw new AssertionError("Returning to the center must not confirm");
+        pad.reset();
+        pad.begin(100, 150);
+        pad.move(232, 150);
+        if (x != 255 || y != 128) throw new AssertionError("Full travel changed");
+    }
+
+    public static void main(String[] args) {
+        FloatingStickTest test = new FloatingStickTest();
+        test.check();
+        test.y700();
+    }
 }

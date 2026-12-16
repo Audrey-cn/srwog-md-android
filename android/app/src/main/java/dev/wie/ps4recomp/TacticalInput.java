@@ -26,6 +26,8 @@ final class TacticalInput {
     private int[] viewport;
     private float fingerX, fingerY;
     private int tileX, tileY;
+    private final int[] surfaceOrigin = new int[2];
+    private Runnable wheelFallback;
     private TouchTarget.Menu retryMenu = TouchTarget.Menu.NONE;
     private final Runnable release = this::releaseKey;
     private final Runnable advance = this::step;
@@ -78,6 +80,7 @@ final class TacticalInput {
         if (down != null) down.recycle();
         if (up != null) up.recycle();
         down = up = null;
+        wheelFallback = null;
         forwarding = false;
         stick.reset();
     }
@@ -106,7 +109,7 @@ final class TacticalInput {
             // Only sample the game surface, on demand. No screenshots are stored.
             PixelCopy.request(surface, new Rect(v[0], v[1], v[0]+v[2], v[1]+v[3]), image, result -> {
                 copying = false;
-                if (ticket != generation || forwarding || (down == null && !confirmTile)) return;
+                if (ticket != generation || forwarding || (down == null && wheelFallback == null && !confirmTile)) return;
                 if (result != PixelCopy.SUCCESS || surface.getWidth() != w || surface.getHeight() != h) {
                     retry(ticket, retries);
                     return;
@@ -115,7 +118,7 @@ final class TacticalInput {
                 if (confirmTile) {
                     // The map may have scrolled, an event may have started or the
                     // cursor may be blocked. Do not confirm an unrelated selection.
-                    int tileAction = target.tap(tileX, tileY);
+                    int tileAction = target.tap(tileX, tileY, false);
                     boolean reached = target.onMap && (tileAction == TouchTarget.CONFIRM || target.reachedCell());
                     if (target.onMap && !reached && attempts++ < 2) {
                         ui.postDelayed(resample, 64);
@@ -125,12 +128,17 @@ final class TacticalInput {
                     if (reached) press(CIRCLE);
                     return;
                 }
-                if (up == null) return;
+                if (up == null && wheelFallback == null) return;
                 int action = hit();
                 // A weak pulse can hide the cursor for a frame. A retry must
                 // never confirm a different menu or fall through to SDL.
                 if (retryMenu != TouchTarget.Menu.NONE && target.menu != retryMenu) {
                     forget();
+                    return;
+                }
+                if (wheelFallback != null && (!target.underHandle()
+                        || (action == TouchTarget.BLOCK && !target.retryHighlight))) {
+                    openWheel();
                     return;
                 }
                 if (action == TouchTarget.BLOCK && (target.onMap || target.retryHighlight)
@@ -143,6 +151,7 @@ final class TacticalInput {
             }, ui);
         } catch (IllegalArgumentException unavailable) {
             copying = false;
+            retry(ticket, retries);
         }
     }
 
@@ -161,7 +170,31 @@ final class TacticalInput {
     }
 
     private void timeout() {
-        if (up != null) forget();
+        if (wheelFallback != null) openWheel();
+        else if (up != null) forget();
+    }
+
+    private void openWheel() {
+        Runnable open = wheelFallback;
+        forget();
+        open.run();
+    }
+
+    private void locate(float rawX, float rawY, int scale) {
+        surface.getLocationOnScreen(surfaceOrigin);
+        fingerX = rawX - surfaceOrigin[0];
+        fingerY = rawY - surfaceOrigin[1];
+        this.scale = scale;
+        retryMenu = TouchTarget.Menu.NONE;
+        attempts = 0;
+    }
+
+    void tapUnderHandle(float rawX, float rawY, int scale, Runnable open) {
+        cancel();
+        locate(rawX, rawY, scale);
+        wheelFallback = open;
+        ui.postDelayed(timeout, 190);
+        sample(20);
     }
 
     private int hit() {
@@ -181,7 +214,7 @@ final class TacticalInput {
         } else if (result == TouchTarget.CONFIRM) press(CIRCLE);
         else if (result == TouchTarget.BACK) press(CROSS);
         else if (result == TouchTarget.DETAILS) press(TRIANGLE);
-        else if (result == TouchTarget.PASS) {
+        else if (result == TouchTarget.PASS && down != null && up != null) {
             surface.dispatchTouchEvent(down);
             surface.dispatchTouchEvent(up);
         }
@@ -190,16 +223,13 @@ final class TacticalInput {
 
     boolean dispatch(MotionEvent event, boolean game, int scale) {
         int action = event.getActionMasked();
-        fingerX = event.getX();
-        fingerY = event.getY();
         if (action == MotionEvent.ACTION_DOWN) {
             cancel();
             if (!game || !event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) return false;
             down = MotionEvent.obtain(event);
-            this.scale = scale;
-            retryMenu = TouchTarget.Menu.NONE;
-            attempts = 0;
-            stick.begin(fingerX, fingerY);
+            // Lock onto the original contact. Release drift must not select a neighbor.
+            locate(event.getRawX(), event.getRawY(), scale);
+            stick.begin(event.getRawX(), event.getRawY());
             return true;
         }
         if (down == null) return false;
@@ -218,9 +248,10 @@ final class TacticalInput {
         }
         if (action == MotionEvent.ACTION_MOVE) {
             // No frame readback, timers or direction queue in the analog path.
-            stick.move(fingerX, fingerY);
+            stick.move(event.getRawX(), event.getRawY());
         } else if (action == MotionEvent.ACTION_UP) {
-            boolean tap = !stick.dragged() && event.getEventTime() - down.getEventTime() < 360;
+            boolean tap = stick.isTap(event.getRawX(), event.getRawY(),
+                    event.getEventTime() - down.getEventTime());
             stick.reset();
             if (!tap) {
                 forget();

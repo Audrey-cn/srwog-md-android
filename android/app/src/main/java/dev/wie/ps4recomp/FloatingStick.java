@@ -4,6 +4,8 @@ package dev.wie.ps4recomp;
 final class FloatingStick {
     interface Sink { void set(int x, int y); }
 
+    static final int TAP_SLOP_DP = 16;
+    static final int TAP_MS = 500;
     private final Sink sink;
     private final float deadZone, radius;
     private float x, y;
@@ -12,7 +14,7 @@ final class FloatingStick {
 
     FloatingStick(float density, Sink sink) {
         this.sink = sink;
-        deadZone = 8f * density;
+        deadZone = TAP_SLOP_DP * density;
         radius = 48f * density;
     }
 
@@ -46,6 +48,11 @@ final class FloatingStick {
     }
 
     boolean dragged() { return dragged; }
+
+    boolean isTap(float endX, float endY, long elapsedMs) {
+        return !dragged && elapsedMs >= 0 && elapsedMs < TAP_MS
+                && Math.hypot(endX - x, endY - y) <= deadZone;
+    }
 
     void reset() {
         emit(128, 128);
