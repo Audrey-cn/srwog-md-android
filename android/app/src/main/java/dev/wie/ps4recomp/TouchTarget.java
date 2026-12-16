@@ -10,6 +10,17 @@ final class TouchTarget {
     final int[] pixels = new int[W * H];
     int dx, dy;
     boolean onMap;
+    enum Menu {
+        NONE, ACTION, FORECAST, WEAPON, STATUS_WEAPON, UNIT, COMMAND, MAP, SCENARIO, DIFFICULTY, TITLE
+    }
+    Menu menu = Menu.NONE;
+    boolean retryHighlight;
+
+    private int unclear() {
+        retryHighlight = true;
+        return BLOCK;
+    }
+
     private int centerX, centerY, radius;
     private static final float STEP_X = 16.5f, STEP_Y = 9.2f, DEPTH = 500f;
     private int goalX, goalY;
@@ -83,7 +94,7 @@ final class TouchTarget {
                 active = i;
             } else second = Math.max(second, value);
         }
-        if (best < 85 || best - second < 10) return BLOCK;
+        if (best < 85 || best - second < 10) return unclear();
         int action = select(active, (y - top) / pitch, false);
         // The seven-item map command list wraps in both directions.
         if (count == 7 && Math.abs(dy) > 3) dy -= Integer.signum(dy) * count;
@@ -127,13 +138,14 @@ final class TouchTarget {
         return peak;
     }
 
-    private int outlinedRows(int y, int first, int count, int left, int width, boolean weapons) {
+    private int weaponRows(int y) {
+        final int first = 65, count = 6, left = 32, width = 320;
         int row = (y - first + 5) / 11;
-        if (y < first - 5 || row >= count || (weapons && !weaponName(first + row * 11))) return BLOCK;
+        if (y < first - 5 || row >= count || !weaponName(first + row * 11)) return BLOCK;
         int active = -1, best = 0, second = 0;
         for (int i = 0; i < count; i++) {
             int center = first + i * 11;
-            if (weapons && !weaponName(center)) continue;
+            if (!weaponName(center)) continue;
             // Check both edges so the adjacent row cannot borrow the selected border.
             int value = Math.min(border(left, center - 5, width), border(left, center + 5, width));
             if (value > best) {
@@ -144,12 +156,65 @@ final class TouchTarget {
                 second = Math.max(second, value);
             }
         }
-        if (best < 81 || best - second < 13) return BLOCK;
+        if (best < 81 || best - second < 13) return unclear();
         return select(active, row, false);
     }
 
-    // The four commands below the battle forecast wrap. Move one step at a
-    // time across the ends, because support may be disabled and skipped.
+    // SELECT-ACTION centers its options in the same panel for both layouts.
+    // Even indices belong to the four-row counterattack, odd ones to the
+    // three-row support menu. The label stays cyan as the outline pulses.
+    private static final int[] ACTION_CENTERS = {67, 72, 78, 84, 89, 96, 100};
+
+    private int actionLabel(int center) {
+        int count = 0;
+        for (int y = center - 2; y <= center + 2; y++) {
+            for (int x = 62; x <= 120; x++) {
+                int p = pixels[y * W + x], r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+                // Exclude blue horizontal rules and the white inactive labels.
+                if (g > 75 && g - r > 50 && b - r > 50 && g + 28 > b) count++;
+            }
+        }
+        return count;
+    }
+
+    private int actionPopup(int x, int y) {
+        if (x < 41 || x > 135 || y < 62 || y >= 106) return BLOCK;
+        int active = -1, best = 0, second = 0;
+        for (int pass = 0; pass < 2; pass++) {
+            best = second = 0;
+            for (int i = 0; i < ACTION_CENTERS.length; i++) {
+                int center = ACTION_CENTERS[i];
+                int score = pass == 0 ? actionLabel(center) :
+                        Math.min(border(44, center - 5, 88), border(44, center + 5, 88));
+                if (score > best) {
+                    second = best;
+                    best = score;
+                    active = i;
+                } else second = Math.max(second, score);
+            }
+            if (pass == 0 && best < 12) continue;
+            if (pass == 0 ? second * 2 >= best : best < 81 || best - second < 13)
+                return unclear();
+            break;
+        }
+        boolean support = (active & 1) != 0;
+        int top = support ? 66 : 62, pitch = support ? 12 : 11;
+        if (y < top || y >= top + pitch * (support ? 3 : 4)) return BLOCK;
+        return select(active / 2, (y - top) / pitch, false);
+    }
+
+    // Button legends span both the icon and its text. The status page has
+    // no active Circle legend. Never forward a blank legend to SDL.
+    private int footer(int x, int y, boolean confirm, boolean triangle) {
+        if (y < 193 || y > 204 || x < 26) return BLOCK;
+        if (x < 54) return confirm ? CONFIRM : BLOCK;
+        if (x < 84) return BACK;
+        if (x < 113 && triangle) return DETAILS;
+        return BLOCK;
+    }
+
+    // The four commands below the battle forecast wrap. Use the outer
+    // path between Action and Animation so disabled Support cannot eat a step.
     private int forecast(int x, int y) {
         if (x < 95 || x >= 351 || y < 175 || y >= 193) return BLOCK;
         int active = -1, best = 0, next = 0;
@@ -161,9 +226,11 @@ final class TouchTarget {
                 active = i;
             } else next = Math.max(next, glow);
         }
-        if (best < 245 || best - next < 42) return BLOCK;
-        int action = select(active, (x - 95) / 64, true);
+        if (best < 245 || best - next < 42) return unclear();
+        int row = (x - 95) / 64;
+        int action = select(active, row, true);
         if (Math.abs(dx) == 3) dx = -Integer.signum(dx);
+        if (Math.abs(dx) == 2 && (active == 0 || row == 0)) dx = -dx;
         return action;
     }
 
@@ -174,6 +241,8 @@ final class TouchTarget {
     int tap(int x, int y) {
         dx = dy = 0;
         onMap = false;
+        menu = Menu.NONE;
+        retryHighlight = false;
         radius = 0;
         if (x < 0 || y < 0 || x >= W || y >= H) return BLOCK;
         // Modal yes/no: changing the highlighted answer is never a confirmation.
@@ -184,27 +253,28 @@ final class TouchTarget {
                 return select(yes > no ? 0 : 1, x < 192 ? 0 : 1, true);
             }
         }
-        if (weaponTable()) {
-            // Leave the top tab strip to the normal status page handler.
-            if (y >= 32) {
-                if (y >= 190 && y <= 204) {
-                    if (x >= 48 && x < 65) return BACK;
-                    if (x >= 65 && x < 89) return DETAILS;
-                    if (x >= 26 && x < 48 && cyan(200, 10, 70, 18) < 100) return CONFIRM;
-                }
-                if (x < 27 || x > 356) return BLOCK;
-                return outlinedRows(y, 65, 6, 32, 320, true);
-            }
-            if (cyan(200, 10, 70, 18) < 100) return BLOCK;
-        }
-        // The counterattack action popup precedes the weapon list.
+        // Modal hit testing precedes every control on the dimmed forecast.
         if (cyan(45, 48, 83, 10) > 100 && cyan(38, 155, 99, 5) > 50
                 && gold(47, 108, 83, 35) > 82) {
-            if (x < 41 || x > 135) return BLOCK;
-            return outlinedRows(y, 67, 4, 44, 88, false);
+            menu = Menu.ACTION;
+            if (y >= 193) return footer(x, y, true, false);
+            return actionPopup(x, y);
         }
-        if (y >= 175 && y < 193 && cyan(197, 5, 166, 19) > 500
+        if (weaponTable()) {
+            boolean status = cyan(200, 10, 70, 18) >= 100;
+            menu = status ? Menu.STATUS_WEAPON : Menu.WEAPON;
+            // Leave the top tab strip to the normal status page handler.
+            if (y >= 32) {
+                if (y >= 193) return footer(x, y, !status, true);
+                if (x < 27 || x > 356) return BLOCK;
+                return weaponRows(y);
+            }
+            if (!status) return BLOCK;
+        }
+        if (y >= 175 && y <= 204 && cyan(197, 5, 166, 19) > 500
                 && cyan(96, 176, 254, 15) > 595 && gold(294, 179, 52, 12) > 12) {
+            menu = Menu.FORECAST;
+            if (y >= 193) return footer(x, y, true, true);
             return forecast(x, y);
         }
         // A dialogue window at the bottom takes priority over the radar behind it.
@@ -212,19 +282,19 @@ final class TouchTarget {
             return CONFIRM;
         // COMMAND has different origins for an empty square and a unit.
         if (rule(293, 31, 61) && rule(293, 74, 61) && rule(293, 116, 61)) {
+            menu = Menu.COMMAND;
             return rows(x, y, 282, 366, 37, 14, 7);
         }
         if ((rule(302, 26, 43) || rule(302, 40, 43)) && unitRow(33) && unitRow(47)) {
+            menu = Menu.UNIT;
             int n = 2;
             while (n < 6 && unitRow(33 + n * 14)) n++;
             return rows(x, y, 294, 356, 33, 14, n);
         }
         // Four horizontal unit / pilot / machine / weapon tabs and footer.
         if (cyan(30, 11, 243, 17) > 1750 && blue(85, 188, 200, 12) < 95) {
-            if (y >= 187 && y <= 205) {
-                if (x >= 46 && x < 64) return BACK;
-                if (x >= 64 && x < 89) return DETAILS;
-            }
+            if (y >= 193 && y <= 204 && x >= 26 && x < 113)
+                return footer(x, y, false, true);
             if (y < 32 && x >= 28 && x < 276) {
                 int best = 0, current = 0;
                 for (int i = 0; i < 4; i++) {
@@ -239,18 +309,22 @@ final class TouchTarget {
         if (cyan(102, 30, 74, 15) > 170 && cyan(106, 59, 5, 93) > 28
                 && blue(135, 165, 100, 10) < 65) {
             if (y >= 151 && y < 168 && x >= 113 && x < 171) return x < 143 ? CONFIRM : BACK;
+            menu = Menu.SCENARIO;
             return rows(x, y, 108, 275, 74, 31, 3);
         }
         if (cyan(60, 50, 64, 17) > 108 && cyan(65, 74, 4, 67) > 38
                 && blue(102, 154, 170, 9) < 65) {
             if (y >= 139 && y < 155 && x >= 75 && x < 133) return x < 104 ? CONFIRM : BACK;
+            menu = Menu.DIFFICULTY;
             return rows(x, y, 66, 318, 90, 32, 2);
         }
         if (titleLogo() && cyan(140, 154, 104, 36) > 480 && cyan(145, 135, 92, 10) > 140
                 && blue(166, 136, 50, 8) > 75 && blue(166, 178, 50, 8) > 68) {
+            menu = Menu.TITLE;
             return rows(x, y, 148, 236, 140, 14, 4);
         }
         if (radar()) {
+            menu = Menu.MAP;
             onMap = true;
             return map(x, y);
         }

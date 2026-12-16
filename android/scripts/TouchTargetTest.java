@@ -56,7 +56,15 @@ public final class TouchTargetTest {
         expect(65, 87, TouchTarget.BLOCK, 0, 0);
         expect(65, 55, TouchTarget.BLOCK, 0, 0);
         expect(65, 140, TouchTarget.BLOCK, 0, 0);
+        expect(51, 197, TouchTarget.CONFIRM, 0, 0);
         expect(54, 197, TouchTarget.BACK, 0, 0);
+        expect(77, 197, TouchTarget.BACK, 0, 0);
+        expect(102, 197, TouchTarget.DETAILS, 0, 0);
+        paint(200, 10, 70, 4, CYAN);
+        expect(51, 197, TouchTarget.BLOCK, 0, 0);
+        expect(77, 197, TouchTarget.BACK, 0, 0);
+        expect(102, 197, TouchTarget.DETAILS, 0, 0);
+        paint(200, 10, 70, 4, 0);
         paint(28, 60, 328, 11, 0);
         paint(52, 62, 35, 6, 0xdddddd);
         paint(28, 71, 328, 1, 0x285879);
@@ -78,6 +86,39 @@ public final class TouchTargetTest {
         expect(314, 185, TouchTarget.BLOCK, 0, 0);
     }
 
+    private void actionLayouts() {
+        for (int[] layout : new int[][]{{72, 84, 96}, {67, 78, 89, 100}}) {
+            for (int center : layout) {
+                Arrays.fill(screen.pixels, 0);
+                paint(45, 48, 80, 2, CYAN);
+                paint(39, 157, 90, 1, CYAN);
+                paint(48, 112, 26, 4, 0xdda511);
+                expect(92, center, TouchTarget.BLOCK, 0, 0);
+                if (!screen.retryHighlight) throw new AssertionError("Missed pulse retry");
+                // The selected label stays cyan even when both borders are dim.
+                for (int y : layout)
+                    paint(75, y - 2, 30, 5, y == center ? 0x00cdd5 : 0xd0d0d0);
+                for (int y : layout) {
+                    int delta = (y - center) / (layout[1] - layout[0]);
+                    for (int x : new int[]{42, 92, 134}) {
+                        expect(x, y, delta == 0 ? TouchTarget.CONFIRM : TouchTarget.MOVE, 0, delta);
+                        if (screen.retryHighlight) throw new AssertionError("Stale retry");
+                    }
+                }
+                expect(92, 115, TouchTarget.BLOCK, 0, 0);
+                expect(315, 185, TouchTarget.BLOCK, 0, 0);
+                expect(43, 197, TouchTarget.CONFIRM, 0, 0);
+                expect(77, 197, TouchTarget.BACK, 0, 0);
+                expect(102, 197, TouchTarget.BLOCK, 0, 0);
+                // A transition with two bright labels is never a confirmation.
+                int other = center == layout[0] ? layout[1] : layout[0];
+                paint(75, other - 2, 30, 5, 0x00cdd5);
+                expect(92, center, TouchTarget.BLOCK, 0, 0);
+                if (!screen.retryHighlight) throw new AssertionError("Ambiguous action");
+            }
+        }
+    }
+
     private void forecast() {
         Arrays.fill(screen.pixels, 0);
         paint(202, 8, 160, 5, CYAN);
@@ -86,6 +127,10 @@ public final class TouchTargetTest {
         paint(96, 179, 60, 7, CYAN);
         expect(126, 183, TouchTarget.CONFIRM, 0, 0);
         expect(318, 183, TouchTarget.MOVE, -1, 0);
+        expect(254, 183, TouchTarget.MOVE, -2, 0);
+        expect(49, 197, TouchTarget.CONFIRM, 0, 0);
+        expect(76, 197, TouchTarget.BACK, 0, 0);
+        expect(101, 197, TouchTarget.DETAILS, 0, 0);
         paint(288, 179, 60, 7, CYAN);
         paint(298, 179, 26, 3, 0xf5c420);
         paint(106, 179, 26, 3, 0xf5c420);
@@ -168,6 +213,7 @@ public final class TouchTargetTest {
         test.modal();
         test.weaponList();
         test.actionPopup();
+        test.actionLayouts();
         test.forecast();
         test.map();
         test.pan();

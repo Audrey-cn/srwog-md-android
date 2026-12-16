@@ -26,6 +26,7 @@ final class TacticalInput {
     private int[] viewport;
     private float fingerX, fingerY;
     private int tileX, tileY;
+    private TouchTarget.Menu retryMenu = TouchTarget.Menu.NONE;
     private final Runnable release = this::releaseKey;
     private final Runnable advance = this::step;
     private final Runnable timeout = this::timeout;
@@ -124,12 +125,21 @@ final class TacticalInput {
                     if (reached) press(CIRCLE);
                     return;
                 }
-                // During the cursor pulse a single frame may lack a corner.
-                if (target.radar() && hit() == TouchTarget.BLOCK && target.onMap && attempts++ < 2) {
+                if (up == null) return;
+                int action = hit();
+                // A weak pulse can hide the cursor for a frame. A retry must
+                // never confirm a different menu or fall through to SDL.
+                if (retryMenu != TouchTarget.Menu.NONE && target.menu != retryMenu) {
+                    forget();
+                    return;
+                }
+                if (action == TouchTarget.BLOCK && (target.onMap || target.retryHighlight)
+                        && attempts++ < 2) {
+                    retryMenu = target.menu;
                     ui.postDelayed(resample, 35);
                     return;
                 }
-                if (up != null) finish();
+                finish(action);
             }, ui);
         } catch (IllegalArgumentException unavailable) {
             copying = false;
@@ -160,8 +170,7 @@ final class TacticalInput {
         return target.tap(tileX, tileY);
     }
 
-    private void finish() {
-        int result = hit();
+    private void finish(int result) {
         if (result == TouchTarget.MOVE) {
             horizontal = target.dx;
             vertical = target.dy;
@@ -188,6 +197,7 @@ final class TacticalInput {
             if (!game || !event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) return false;
             down = MotionEvent.obtain(event);
             this.scale = scale;
+            retryMenu = TouchTarget.Menu.NONE;
             attempts = 0;
             stick.begin(fingerX, fingerY);
             return true;
