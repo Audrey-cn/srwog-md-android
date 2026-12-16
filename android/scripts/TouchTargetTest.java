@@ -28,6 +28,14 @@ public final class TouchTargetTest {
         paint(292, 33, 64, 9, CYAN);
         expect(324, 121, TouchTarget.MOVE, 0, -1);
         expect(324, 79, TouchTarget.MOVE, 0, 3);
+        for (int x : new int[]{276, 372}) {
+            expect(x, 28, TouchTarget.CONFIRM, 0, 0);
+            expect(x, 43, TouchTarget.CONFIRM, 0, 0);
+            if (!screen.underHandle()) throw new AssertionError("Missing command margin");
+            expect(x, 44, TouchTarget.MOVE, 0, 1);
+            expect(x, 129, TouchTarget.MOVE, 0, -1);
+            expect(x, 130, TouchTarget.BLOCK, 0, 0);
+        }
         expect(324, 37, TouchTarget.CONFIRM, 0, 0);
         expect(192, 120, TouchTarget.BLOCK, 0, 0);
         paint(292, 117, 64, 9, CYAN);
@@ -35,6 +43,19 @@ public final class TouchTargetTest {
         paint(292, 33, 64, 9, 0);
         expect(324, 121, TouchTarget.CONFIRM, 0, 0);
         expect(324, 37, TouchTarget.MOVE, 0, 1);
+    }
+
+    private void intermission() {
+        Arrays.fill(screen.pixels, 0);
+        for (int y : new int[]{27, 55, 85, 115, 141}) paint(24, y, 64, 1, CYAN);
+        paint(24, 41, 61, 9, CYAN);
+        for (int x : new int[]{8, 54, 101}) {
+            expect(x, 45, TouchTarget.CONFIRM, 0, 0);
+            expect(x, 53, TouchTarget.MOVE, 0, 1);
+            expect(x, 135, TouchTarget.MOVE, 0, 6);
+            expect(x, 145, TouchTarget.BLOCK, 0, 0);
+        }
+        expect(150, 45, TouchTarget.BLOCK, 0, 0);
     }
 
     private void weaponList() {
@@ -51,6 +72,13 @@ public final class TouchTargetTest {
         paint(28, 60, 328, 1, 0x6ea7cb);
         paint(28, 70, 328, 1, 0x5894ba);
         expect(65, 65, TouchTarget.CONFIRM, 0, 0);
+        for (int x : new int[]{21, 190, 362}) {
+            expect(x, 58, TouchTarget.CONFIRM, 0, 0);
+            expect(x, 70, TouchTarget.CONFIRM, 0, 0);
+            expect(x, 71, TouchTarget.MOVE, 0, 1);
+            expect(x, 76, TouchTarget.MOVE, 0, 1);
+            if (!screen.underHandle()) throw new AssertionError("Missing weapon margin");
+        }
         expect(332, 76, TouchTarget.MOVE, 0, 1);
         expect(125, 120, TouchTarget.MOVE, 0, 5);
         expect(65, 87, TouchTarget.BLOCK, 0, 0);
@@ -100,7 +128,7 @@ public final class TouchTargetTest {
                     paint(75, y - 2, 30, 5, y == center ? 0x00cdd5 : 0xd0d0d0);
                 for (int y : layout) {
                     int delta = (y - center) / (layout[1] - layout[0]);
-                    for (int x : new int[]{42, 92, 134}) {
+                    for (int x : new int[]{35, 42, 92, 134, 141}) {
                         expect(x, y, delta == 0 ? TouchTarget.CONFIRM : TouchTarget.MOVE, 0, delta);
                         if (screen.retryHighlight) throw new AssertionError("Stale retry");
                     }
@@ -147,6 +175,21 @@ public final class TouchTargetTest {
         expect(220, 120, TouchTarget.CONFIRM, 0, 0);
         expect(192, 120, TouchTarget.BLOCK, 0, 0);
         expect(155, 140, TouchTarget.BLOCK, 0, 0);
+
+        // End-turn question with only the active label visible.
+        paint(199, 110, 58, 20, 0);
+        paint(68, 84, 2, 44, CYAN);
+        paint(312, 84, 2, 44, CYAN);
+        expect(155, 120, TouchTarget.BLOCK, 0, 0);
+        if (!screen.retryHighlight) throw new AssertionError("Missing question retry");
+        paint(153, 116, 6, 5, CYAN);
+        expect(155, 120, TouchTarget.CONFIRM, 0, 0);
+        expect(220, 120, TouchTarget.MOVE, 1, 0);
+        paint(225, 116, 6, 5, CYAN);
+        expect(155, 120, TouchTarget.BLOCK, 0, 0);
+        paint(153, 116, 6, 5, 0);
+        expect(155, 120, TouchTarget.MOVE, -1, 0);
+        expect(220, 120, TouchTarget.CONFIRM, 0, 0);
     }
 
     private void map() {
@@ -157,6 +200,10 @@ public final class TouchTargetTest {
         for (int color : new int[]{0xdddddd, 0x0088ff, 0xdf3833}) {
             cursor(color);
             expect(192, 108, TouchTarget.CONFIRM, 0, 0);
+            expect(210, 108, TouchTarget.CONFIRM, 0, 0);
+            expect(174, 108, TouchTarget.CONFIRM, 0, 0);
+            if (screen.tap(210, 108, false) != TouchTarget.MOVE)
+                throw new AssertionError("Expanded hit area reused during move verification");
             expect(209, 117, TouchTarget.MOVE, 1, 0);
             expect(209, 99, TouchTarget.MOVE, 0, -1);
             expect(192, 89, TouchTarget.MOVE, -1, -1);
@@ -173,12 +220,46 @@ public final class TouchTargetTest {
     }
 
     private void cursor(int color) {
+        cursorAt(192, 108, color);
+    }
+
+    private void cursorAt(int x, int y, int color) {
         for (int i = -3; i <= 3; i++) {
             int edge = 16 - Math.abs(i) * 3 / 2;
-            paint(192 - edge, 108 + i, 2, 1, color);
-            paint(191 + edge, 108 + i, 2, 1, color);
-            paint(192 + i, 116 - Math.abs(i) / 2, 1, 2, color);
+            paint(x - edge, y + i, 2, 1, color);
+            paint(x - 1 + edge, y + i, 2, 1, color);
+            paint(x + i, y + 8 - Math.abs(i) / 2, 1, 2, color);
         }
+    }
+
+    private void mapOverlays() {
+        Arrays.fill(screen.pixels, 0);
+        radar();
+        // Earth can look like a blue cursor. The tinted white cursor has a top arrow.
+        cursorAt(143, 141, 0x0088ff);
+        cursorAt(209, 149, 0xcbd8ea);
+        for (int i = -3; i <= 3; i++) paint(209 + i, 140 + Math.abs(i) / 2, 1, 2, 0xcbd8ea);
+        expect(209, 149, TouchTarget.CONFIRM, 0, 0);
+
+        for (int color : new int[]{0x0088ff, 0xdf3833}) {
+            Arrays.fill(screen.pixels, 0);
+            radar();
+            paint(50, 122, 78, 1, color);
+            paint(50, 181, 78, 1, color);
+            cursorAt(86, 158, color);
+            expect(86, 158, TouchTarget.BLOCK, 0, 0);
+            cursorAt(141, 148, color);
+            expect(141, 148, TouchTarget.CONFIRM, 0, 0);
+            expect(86, 158, TouchTarget.BLOCK, 0, 0);
+        }
+
+        // A move-range overlay alone must not advance a dialogue.
+        Arrays.fill(screen.pixels, 0);
+        radar();
+        paint(100, 151, 172, 3, CYAN);
+        expect(190, 163, TouchTarget.BLOCK, 0, 0);
+        paint(256, 197, 100, 2, CYAN);
+        expect(190, 163, TouchTarget.CONFIRM, 0, 0);
     }
 
     private void pan() {
@@ -210,12 +291,14 @@ public final class TouchTargetTest {
         viewport(2400, 1080, 2, 240, 0, 1920, 1080);
         TouchTargetTest test = new TouchTargetTest();
         test.command();
+        test.intermission();
         test.modal();
         test.weaponList();
         test.actionPopup();
         test.actionLayouts();
         test.forecast();
         test.map();
+        test.mapOverlays();
         test.pan();
     }
 }

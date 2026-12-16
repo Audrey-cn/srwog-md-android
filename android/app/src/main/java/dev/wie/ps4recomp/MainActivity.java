@@ -506,21 +506,24 @@ public class MainActivity extends SDLActivity {
                 Gravity.END | Gravity.CENTER_VERTICAL);
         handleZone.addView(edgeAnchorView, anchorImgLp);
         handleZone.setOnTouchListener(new View.OnTouchListener() {
-            float downX;
-            boolean dragging;
+            float downX, downY;
+            boolean dragging, inMargin;
 
             @Override
             public boolean onTouch(View v, MotionEvent ev) {
                 switch (ev.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         downX = ev.getRawX();
+                        downY = ev.getRawY();
+                        inMargin = ev.getX() < v.getWidth() - dp(24);
                         dragging = false;
                         if (currentSceneState != SCENE_HIDDEN) {
                             wakeAnchorTemporarily();
                         }
                         return true;
                     case MotionEvent.ACTION_MOVE:
-                        int pull = currentSceneState == SCENE_HIDDEN ? 18 : 12;
+                        int pull = currentSceneState == SCENE_HIDDEN ? 18
+                                : (inMargin ? FloatingStick.TAP_SLOP_DP : 12);
                         if (!dragging && (downX - ev.getRawX()) > dp(pull)) {
                             // Even in SCENE_HIDDEN (movies/title), an intentional inward edge pull
                             // still opens the radial command wheel (e.g. Skip / Exit).
@@ -532,6 +535,16 @@ public class MainActivity extends SDLActivity {
                     case MotionEvent.ACTION_UP:
                         if (!dragging) {
                             if (currentSceneState != SCENE_HIDDEN) {
+                                // The invisible swipe margin overlaps the right end of long rows.
+                                // Keep the visible handle and intentional swipes for the wheel.
+                                if (inMargin && tacticalInput != null
+                                        && ev.getEventTime() - ev.getDownTime() < FloatingStick.TAP_MS
+                                        && Math.hypot(ev.getRawX() - downX, ev.getRawY() - downY)
+                                                <= dp(FloatingStick.TAP_SLOP_DP)) {
+                                    tacticalInput.tapUnderHandle(downX, downY, displayScaleMode,
+                                            MainActivity.this::toggleRadial);
+                                    return true;
+                                }
                                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                                 toggleRadial();
                             }
@@ -2086,7 +2099,7 @@ public class MainActivity extends SDLActivity {
                     if (trackGameplayTouch) {
                         float dx = ev.getX() - touchDownX;
                         float dy = ev.getY() - touchDownY;
-                        if (!touchMoved && Math.hypot(dx, dy) > dp(8)) {
+                        if (!touchMoved && Math.hypot(dx, dy) > dp(FloatingStick.TAP_SLOP_DP)) {
                             touchMoved = true;
                             markGestureLearned(GESTURE_DRAG);
                         }
@@ -2095,13 +2108,13 @@ public class MainActivity extends SDLActivity {
                 case MotionEvent.ACTION_UP:
                     if (trackGameplayTouch) {
                         long dt = ev.getEventTime() - touchDownMs;
-                        if (!touchMoved && dt < 280) {
+                        if (!touchMoved && dt < FloatingStick.TAP_MS) {
                             if (touchMulti) {
                                 markGestureLearned(GESTURE_BACK);
                             } else {
                                 markGestureLearned(GESTURE_TAP);
                                 if (feedbackView != null) {
-                                    feedbackView.triggerTapCrosshair(ev.getX(), ev.getY());
+                                    feedbackView.triggerTapCrosshair(touchDownX, touchDownY);
                                 }
                             }
                         }
