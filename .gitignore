@@ -23,3 +23,7 @@ pkg/thirdparty/assets/*
 
 # M1c scratch
 /android/app/.cxx/
+
+# Local BYOG launcher icon (never committed to public repo)
+/android/local-byog-icon.*
+
