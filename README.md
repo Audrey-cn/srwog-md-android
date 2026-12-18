@@ -232,6 +232,19 @@ We documented the complete M0 → M6.1 journey and distilled the battle-tested m
   - `ZSTD_ROOT` (compatible Zstandard source tree) and `FFMPEG_ROOT` (Android build, if enabled).
   - `TURNIP_ROOT` (directory containing `libvulkan_freedreno.so`; defaults to repo-local `third_party/turnip`).
 
+### Optional offline import (1.2.0)
+
+For a private build with a file picker, package the local runtime data first. The input directory must contain `guest_image.bin` next to `app0/`. Keep the output outside the checkout.
+
+```sh
+pair=$(python3 android/scripts/pack_local_data.py /path/to/local/files /path/to/private/GameData.zip)
+(cd android && bash gradlew "-PsrwLocalGameArchive=$pair" :app:assembleRelease)
+```
+
+Use the same local build prerequisites and signing configuration as a regular release. The APK contains the archive's expected SHA-256 and byte count. If the archive is rebuilt, use the updated pair to rebuild the APK. Without that property, the existing manual data layout still works.
+
+On a fresh installation, choose the intact `GameData.zip` in the Android document picker and keep the app open until verification finishes. The importer stages files before activation and refuses to overwrite existing data. Installations with the required data already in place skip the picker. Only the game image, archives, patch, movies, overlay and title metadata belong in the data ZIP. Never include save files, license files, keys, diagnostics or renderer caches.
+
 ### Updating an existing installation
 
 When building with precompiled JNI libraries, include `libstartup_probe.so` from `android/native/startup_probe.c` (link against `android` and `vulkan`) and set `SDL3_SRC` to the version of the packaged SDL library. For in-place updates of the legacy Turnip package, use `-PsrwTurnipUpgrade=true` and the original signing key. Keep the default application ID for standard installations.

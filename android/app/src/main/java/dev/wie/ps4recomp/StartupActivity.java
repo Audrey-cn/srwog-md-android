@@ -39,6 +39,102 @@ public final class StartupActivity extends Activity {
         public void onServiceDisconnected(ComponentName name) { checked("驱动检测进程异常退出"); }
         public void onBindingDied(ComponentName name) { checked("无法连接驱动检测进程"); }
     };
+    private static final int REQUEST_DATA = 403;
+    private boolean importing;
+    private String archiveHash;
+    private long archiveSize;
+    private File gameRoot;
+
+    private boolean needsData() {
+        return archiveHash != null && !GameArchive.ready(gameRoot);
+    }
+
+    private void begin() {
+        String pair = getString(R.string.local_game_archive);
+        if (pair.isEmpty() || StartupSession.running) { probe(); return; }
+        String[] fields = pair.split(" ");
+        archiveHash = fields[0];
+        archiveSize = Long.parseLong(fields[1]);
+        gameRoot = getExternalFilesDir(null);
+        if (gameRoot == null) { showImport("无法访问应用存储，请检查设备空间后重试"); return; }
+        if (needsData()) {
+            busy = true;
+            label("正在检查游戏数据…", 18, 0xffd8eeff);
+            worker.execute(() -> {
+                try { GameArchive.recover(gameRoot); } catch (IOException ignored) {}
+                ui.post(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    busy = false;
+                    if (needsData()) showImport("");
+                    else probe();
+                });
+            });
+        } else probe();
+    }
+
+    private void showImport(String error) {
+        column.removeAllViews();
+        label("月之民   /   首次安装", 14, 0xff81e4f4);
+        label("导入游戏数据", 26, Color.WHITE).setTypeface(Typeface.DEFAULT_BOLD);
+        label("解压外层安装包，选择其中的 GameData.zip。\n请保留数据包原样，无需再次解压。", 16, 0xffd8eeff);
+        label("请预留 8 GB 可用空间  ·  导入期间请保持此页面打开", 13, 0xffaccade);
+        if (!error.isEmpty()) label(error, 15, 0xffffcf81);
+        button(row(), gameRoot == null ? "重新检查存储" : "选择 GameData.zip", true, v -> {
+            if (gameRoot == null) { begin(); return; }
+            Intent select = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            try { startActivityForResult(select, REQUEST_DATA); }
+            catch (ActivityNotFoundException e) { showImport("未找到系统文件选择器"); }
+        });
+        label("已安装完整数据的设备会自动跳过此步骤", 13, 0xff8fadc3);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_DATA || resultCode != RESULT_OK || data == null ||
+                data.getData() == null || busy || !needsData()) return;
+        android.net.Uri uri = data.getData();
+        if (!"content".equals(uri.getScheme())) { showImport("请通过系统文件选择器选择数据包"); return; }
+        busy = importing = true;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        column.removeAllViews();
+        label("正在导入游戏数据", 23, Color.WHITE).setTypeface(Typeface.DEFAULT_BOLD);
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        row().addView(bar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(12)));
+        TextView progress = label("正在读取 GameData.zip…", 16, 0xff81e4f4);
+        label("请保持此页面打开，完成后会自动检查图形设备", 14, 0xffaccade);
+        worker.execute(() -> {
+            String error = "";
+            try (InputStream stream = getContentResolver().openInputStream(uri)) {
+                if (stream == null) throw new IOException();
+                GameArchive.install(stream, gameRoot, archiveHash, archiveSize, done -> ui.post(() -> {
+                    if (isDestroyed() || !importing) return;
+                    int fraction = (int) Math.min(999L, done * 1000 / archiveSize);
+                    bar.setProgress(fraction);
+                    progress.setText((fraction / 10) + "%   ·   " + (done >> 20) + " / "
+                            + (archiveSize >> 20) + " MiB");
+                }));
+            } catch (GameArchive.ExistingData e) {
+                error = "检测到已有的不完整数据。为防止覆盖，请先备份并检查原数据目录。";
+            } catch (GameArchive.NoSpace e) {
+                error = "空间不足，请腾出至少 8 GB 后重试";
+            } catch (GameArchive.BadData | java.util.zip.ZipException | EOFException e) {
+                error = "数据包不匹配或已损坏，请选择同一安装包内的 GameData.zip";
+            } catch (IOException | RuntimeException e) {
+                error = "无法读取或写入数据，请检查文件和剩余空间后重试";
+            }
+            final String message = error;
+            ui.post(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                busy = importing = false;
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                if (!message.isEmpty()) showImport(message);
+                else probe();
+            });
+        });
+    }
+
     private final Runnable timeout = () -> checked("驱动检测超时");
 
     @Override public void onCreate(Bundle saved) {
@@ -67,7 +163,7 @@ public final class StartupActivity extends Activity {
         column.setPadding(dp(20), dp(18), dp(20), dp(18));
         scroll.addView(column);
         setContentView(scroll);
-        probe();
+        begin();
     }
 
     @Override protected void onResume() {
@@ -245,7 +341,7 @@ public final class StartupActivity extends Activity {
 
     @Override protected void onDestroy() {
         stopProbe();
-        worker.shutdown();
+        worker.shutdownNow();
         super.onDestroy();
     }
 }

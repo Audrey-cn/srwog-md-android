@@ -61,8 +61,13 @@ android {
         }
         minSdk 26
         targetSdk 34
-        versionCode 8
-        versionName '1.1.1'
+        versionCode 9
+        versionName '1.2.0'
+        def archivePair = providers.gradleProperty('srwLocalGameArchive').orElse('').get()
+        if (archivePair && !(archivePair ==~ /[0-9a-f]{64} [1-9][0-9]{0,10}/)) {
+            throw new GradleException('Expected the SHA-256 and byte count from pack_local_data.py')
+        }
+        resValue 'string', 'local_game_archive', archivePair
 
         ndk {
             abiFilters 'arm64-v8a'
