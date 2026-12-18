@@ -52,7 +52,7 @@ final class StartupSession {
     }
 
     private void stable(String driver, String source) {
-        prefs.edit().putBoolean("pending", false).putString("stable", driver)
+        prefs.edit().remove("trial").remove("previous").putBoolean("pending", false).putString("stable", driver)
                 .putBoolean("safe", prefs.getBoolean("tryingSafe", false))
                 .putInt("failures", 0).remove("failed").putString("stage", "已通过启动检查")
                 .putString("actual", driver).putString("evidence", source).commit();
@@ -109,6 +109,7 @@ final class StartupSession {
     void reconcile() {
         if (running || !prefs.getBoolean("pending", false) || sample()) return;
         int reason = -1, status = 0;
+        long crashAt = 0;
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 ActivityManager manager = app.getSystemService(ActivityManager.class);
@@ -118,6 +119,7 @@ final class StartupSession {
                             exit.getTimestamp() < prefs.getLong("time", 0)) continue;
                     reason = exit.getReason();
                     status = exit.getStatus();
+                    if (reason == 5) crashAt = exit.getTimestamp();
                     break;
                 }
             } catch (RuntimeException ignored) {}
@@ -129,7 +131,8 @@ final class StartupSession {
                 + value("stage") + " · exit=" + reason + " status=" + status;
         SharedPreferences.Editor edit = prefs.edit().putBoolean("pending", false)
                 .putString("exit", summary);
-        if (failed) edit.putInt("failures", failures()+1).putString("failed", value("actual"))
+        if (failed) UpdateStore.rollback(prefs, edit);
+        if (failed) edit.putLong("crashAt", crashAt).putInt("failures", failures()+1).putString("failed", value("actual"))
                 .putString("failure", summary);
         edit.commit();
     }
@@ -143,7 +146,9 @@ final class StartupSession {
     }
 
     StartupPolicy.Plan auto(StartupPolicy gpu) {
-        return gpu.choose(failures(), "加载运行库".equals(value("stage")) ? "" : value("failed"), value("stable"), prefs.getBoolean("safe", false));
+        String failed = "加载运行库".equals(value("stage")) ? "" : value("failed");
+        StartupPolicy.Plan plan = gpu.choose(failures(), failed, value("stable"), prefs.getBoolean("safe", false));
+        return new UpdateStore(app).automatic(gpu, plan);
     }
 
     private static void env(String key, String val) throws android.system.ErrnoException {
@@ -200,14 +205,33 @@ final class StartupSession {
         if (!file.delete()) throw new IOException();
     }
 
+    String crashFrames() {
+        long time = prefs.getLong("crashAt", 0);
+        if (Build.VERSION.SDK_INT < 31) return "";
+        try {
+            for (ApplicationExitInfo exit : app.getSystemService(ActivityManager.class)
+                    .getHistoricalProcessExitReasons(null, 0, 16)) {
+                if (exit.getReason() != ApplicationExitInfo.REASON_CRASH_NATIVE ||
+                        !app.getPackageName().equals(exit.getProcessName())) continue;
+                if (exit.getTimestamp() != time && exit.getTimestamp() < prefs.getLong("time", Long.MAX_VALUE))
+                    continue;
+                String frames = CrashFrames.extract(exit.getTraceInputStream());
+                if (!frames.isEmpty()) return "\n原生异常  " + new Date(exit.getTimestamp()) +
+                        " · signal=" + exit.getStatus() + frames;
+            }
+        } catch (IOException | RuntimeException ignored) {}
+        return "";
+    }
+
     String report(String gpu, String issue) {
         String version = "?";
         try { version = app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionName; }
         catch (Exception ignored) {}
-        return "月之民 · 图形诊断  " + version + "\n" + Build.MANUFACTURER + " " + Build.MODEL
+        ReleaseFeed live = new UpdateStore(app).active();
+        return "月之民 · 图形诊断  " + version + " · 配置 " + (live == null ? "内置" : live.revision) + "\n" + Build.MANUFACTURER + " " + Build.MODEL
                 + " · Android " + Build.VERSION.RELEASE + " / API " + Build.VERSION.SDK_INT
                 + " · page=" + Os.sysconf(android.system.OsConstants._SC_PAGESIZE)
-                + "\n" + gpu + "\n" + issue + "\n最近阶段  " + value("stage")
+                + "\n" + CpuRuntime.details(app) + "\n" + gpu + "\n" + issue + "\n最近阶段  " + value("stage")
                 + "\n请求驱动  " + value("requested") + " · 实际驱动  " + value("actual")
                 + "\n兼容模式  " + prefs.getBoolean("tryingSafe", false)
                 + "\n已验证驱动  " + value("stable") + " " + value("evidence") + "\n连续失败  " + failures()

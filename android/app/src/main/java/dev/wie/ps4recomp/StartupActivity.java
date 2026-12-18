@@ -21,9 +21,11 @@ public final class StartupActivity extends Activity {
     private StartupPolicy gpu;
     private boolean bound, busy, manual, foreground;
     private String issue = "";
-    private LinearLayout column;
+    LinearLayout column;
+    private LauncherUpdates updates;
     private TextView status;
     private StartupPolicy.Plan deferred;
+    private static final String UPDATES = "dev.wie.ps4recomp.UPDATES";
     private static final String DIAGNOSTICS = "dev.wie.ps4recomp.DIAGNOSTICS";
     private final Messenger response = new Messenger(new Handler(Looper.getMainLooper(), message -> {
         checked(message.getData().getString("gpu", ""));
@@ -49,7 +51,7 @@ public final class StartupActivity extends Activity {
         return archiveHash != null && !GameArchive.ready(gameRoot);
     }
 
-    private void begin() {
+    void begin() {
         String pair = getString(R.string.local_game_archive);
         if (pair.isEmpty() || StartupSession.running) { probe(); return; }
         String[] fields = pair.split(" ");
@@ -87,10 +89,12 @@ public final class StartupActivity extends Activity {
             catch (ActivityNotFoundException e) { showImport("未找到系统文件选择器"); }
         });
         label("已安装完整数据的设备会自动跳过此步骤", 13, 0xff8fadc3);
+        actions();
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (updates != null) updates.result(requestCode, resultCode, data);
         if (requestCode != REQUEST_DATA || resultCode != RESULT_OK || data == null ||
                 data.getData() == null || busy || !needsData()) return;
         android.net.Uri uri = data.getData();
@@ -140,13 +144,19 @@ public final class StartupActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         session = new StartupSession(this);
-        manual = DIAGNOSTICS.equals(getIntent().getAction());
+        boolean updateMenu = UPDATES.equals(getIntent().getAction());
+        manual = updateMenu || DIAGNOSTICS.equals(getIntent().getAction());
         if (StartupSession.running && !manual) { enterGame(); return; }
         session.reconcile();
         try {
             android.content.pm.ShortcutManager shortcuts = getSystemService(android.content.pm.ShortcutManager.class);
-            if (shortcuts != null && shortcuts.getDynamicShortcuts().isEmpty()) {
-                shortcuts.addDynamicShortcuts(java.util.Collections.singletonList(
+            if (shortcuts != null && shortcuts.getDynamicShortcuts().size() < 2) {
+                shortcuts.setDynamicShortcuts(java.util.Arrays.asList(
+                    new android.content.pm.ShortcutInfo.Builder(this, "updates")
+                        .setShortLabel("更新与反馈")
+                        .setIcon(android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_popup_sync))
+                        .setIntent(new Intent(this, StartupActivity.class).setAction(UPDATES))
+                        .build(),
                     new android.content.pm.ShortcutInfo.Builder(this, "graphics")
                         .setShortLabel("图形与启动")
                         .setIcon(android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_manage))
@@ -163,7 +173,8 @@ public final class StartupActivity extends Activity {
         column.setPadding(dp(20), dp(18), dp(20), dp(18));
         scroll.addView(column);
         setContentView(scroll);
-        begin();
+        updates = new LauncherUpdates(this);
+        updates.start(manual, updateMenu);
     }
 
     @Override protected void onResume() {
@@ -200,6 +211,8 @@ public final class StartupActivity extends Activity {
             return;
         }
         session.identify(record);
+        String unsupported = CpuRuntime.blocked(this);
+        if (!unsupported.isEmpty()) { show(unsupported); return; }
         if (gpu.preferred.isEmpty()) { show("系统驱动缺少  " + gpu.missing); return; }
         if (StartupSession.running) { show("游戏运行中，退出游戏后可更改驱动"); return; }
         StartupPolicy.Plan plan = session.auto(gpu);
@@ -232,10 +245,11 @@ public final class StartupActivity extends Activity {
         label("图形与启动", 23, 0xfff0f7ff).setTypeface(Typeface.DEFAULT_BOLD);
         label(message, 15, 0xffffcf81);
         if (gpu != null) label(gpu.details, 13, 0xffaccade);
+        label(CpuRuntime.details(this), 12, 0xffaccade);
         if (session.failures() > 0)
             label("连续失败 " + session.failures() + " 次  ·  " + session.value("stage"), 14, 0xfff5ad95);
         if (!StartupSession.running) {
-            if (gpu != null && !gpu.preferred.isEmpty()) {
+            if (gpu != null && !gpu.preferred.isEmpty() && CpuRuntime.blocked(this).isEmpty()) {
                 String last = session.value("failed");
                 StartupPolicy.Plan repair = gpu.choose(last.isEmpty() ? 0 : 1, last, "", false);
                 LinearLayout primary = row();
@@ -254,16 +268,39 @@ public final class StartupActivity extends Activity {
         LinearLayout tools = row();
         if (!StartupSession.running) button(tools, "清理着色器缓存", false, v -> run(false));
         button(tools, "导出诊断报告", false, v -> run(true));
+        actions();
         status = label("存档和游戏数据不会被清理", 13, 0xff8fadc3);
+    }
+
+    private void actions() {
+        LinearLayout actions = row();
+        button(actions, "检查与更新", false, v -> { if (!busy) updates.panel(""); });
+        button(actions, "反馈问题", false, v -> { if (!busy) feedback(); });
+    }
+
+    void feedback() {
+        String current = gpu == null ? "尚无当前图形检测结果" : gpu.details;
+        if (gpu == null && !session.value("probe").isEmpty()) {
+            try { current = "上次检测  " + new StartupPolicy(session.value("probe"), false).details; }
+            catch (IllegalArgumentException ignored) {}
+        }
+        String report = session.report(current, issue);
+        worker.execute(() -> {
+            String frames = session.crashFrames();
+            ui.post(() -> {
+                if (!isDestroyed() && !isFinishing()) Feedback.open(this, report + frames);
+            });
+        });
     }
 
     private void run(boolean export) {
         if (busy) return;
         busy = true;
-        String report = session.report(gpu == null ? "GPU 未识别" : gpu.details, issue);
+        String summary = session.report(gpu == null ? "GPU 未识别" : gpu.details, issue);
         status.setText(export ? "正在导出…" : "正在清理…");
         worker.execute(() -> {
             String result;
+            String report = export ? summary + session.crashFrames() : summary;
             try {
                 if (export) {
                     File root = getExternalFilesDir(null);
@@ -302,7 +339,7 @@ public final class StartupActivity extends Activity {
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
 
-    private TextView label(String text, int size, int color) {
+    TextView label(String text, int size, int color) {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextSize(size);
@@ -313,7 +350,7 @@ public final class StartupActivity extends Activity {
         return t;
     }
 
-    private LinearLayout row() {
+    LinearLayout row() {
         LinearLayout line = new LinearLayout(this);
         line.setGravity(Gravity.CENTER);
         column.addView(line, new LinearLayout.LayoutParams(Math.min(dp(540),
@@ -321,7 +358,7 @@ public final class StartupActivity extends Activity {
         return line;
     }
 
-    private void button(LinearLayout row, String text, boolean primary, View.OnClickListener click) {
+    void button(LinearLayout row, String text, boolean primary, View.OnClickListener click) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
@@ -341,6 +378,7 @@ public final class StartupActivity extends Activity {
 
     @Override protected void onDestroy() {
         stopProbe();
+        if (updates != null) updates.close();
         worker.shutdownNow();
         super.onDestroy();
     }

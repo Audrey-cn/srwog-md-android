@@ -283,6 +283,10 @@ public class MainActivity extends SDLActivity {
 
     private StartupSession startup;
 
+    @Override protected String[] getLibraries() {
+        return CpuRuntime.compatible(this) ? new String[]{"SDL3", "main_compat"} : super.getLibraries();
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         startup = new StartupSession(this);

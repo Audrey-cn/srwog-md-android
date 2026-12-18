@@ -61,8 +61,8 @@ android {
         }
         minSdk 26
         targetSdk 34
-        versionCode 9
-        versionName '1.2.0'
+        versionCode 10
+        versionName '1.3.0'
         def archivePair = providers.gradleProperty('srwLocalGameArchive').orElse('').get()
         if (archivePair && !(archivePair ==~ /[0-9a-f]{64} [1-9][0-9]{0,10}/)) {
             throw new GradleException('Expected the SHA-256 and byte count from pack_local_data.py')
@@ -221,6 +221,9 @@ if (!ciJavaOnly) {
                 file("${sdl3Root}/lib/libSDL3.so")
         inputs.files(glue, binary)
         doLast {
+            if (usePrebuiltJni && !file("${prebuiltJniDir}/arm64-v8a/libcpu_caps.so").isFile()) {
+                throw new GradleException('Include the CPU capability probe in the prebuilt JNI directory.')
+            }
             if (usePrebuiltJni && !file("${prebuiltJniDir}/arm64-v8a/libstartup_probe.so").isFile()) {
                 throw new GradleException('Include the Android startup probe in the prebuilt JNI directory.')
             }

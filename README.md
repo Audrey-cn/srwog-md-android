@@ -10,7 +10,7 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Android%20ARM64%20(API%2026%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com/)
 [![Graphics](https://img.shields.io/badge/Renderer-Vulkan%20%2B%20Turnip%201.4.370-AC162C?style=flat-square&logo=vulkan&logoColor=white)](https://www.vulkan.org/)
-[![Release](https://img.shields.io/badge/Android-1.1.1%20Graphics%20Recovery-0A66C2?style=flat-square)](#graphics-111)
+[![Release](https://img.shields.io/badge/Android-1.3.0%20Launcher-0A66C2?style=flat-square)](#launcher-130)
 [![APK](https://img.shields.io/badge/APK-Separate%20game%20data-6F42C1?style=flat-square)](#build-a-local-byog-copy)
 [![BYOG](https://img.shields.io/badge/Assets-BYOG%20Only%20(Zero%20Copyrighted%20Data)-D97706?style=flat-square)](#legal--non-commercial-study-disclaimer)
 [![License](https://img.shields.io/badge/License-GPL--2.0-blue?style=flat-square)](LICENSE)
@@ -24,6 +24,19 @@
 </div>
 
 ---
+
+<a id="launcher-130"></a>
+
+## 1.3.0 · 更新与反馈 / 更新とフィードバック / 업데이트 및 피드백 / Updates and feedback
+
+| | |
+|---|---|
+| 简体中文 | 1.2.0 用户请用同签名新版 APK 覆盖安装，勿卸载或清除数据。长按图标选「更新与反馈」，也可从导入页或图形恢复页进入。签名配置可调整双击和机型策略，启动失败时回退。原生更新须确认安装。反馈可预览、复制、分享或在 GitHub 确认公开提交。 |
+| 日本語 | 1.2.0 からは同じ署名の APK で上書きし、データを消去しないでください。アイコンの長押し、データ取込画面、または復旧画面から更新と報告を開けます。署名済みのタップ設定や機種別設定は起動失敗時に元に戻ります。APK の更新には確認が必要です。報告は編集、コピー、共有でき、GitHub への投稿は公開されます。 |
+| 한국어 | 1.2.0에서는 기존 앱을 삭제하지 말고 같은 서명의 새 APK를 덮어 설치하세요. 아이콘을 길게 누르거나 데이터 가져오기 및 복구 화면에서 업데이트와 피드백을 열 수 있습니다. 시작 실패 시 서명된 터치 및 기기 설정이 이전 상태로 돌아갑니다. APK 설치에는 확인이 필요합니다. 보고서를 편집, 복사, 공유하거나 GitHub에 공개 등록할 수 있습니다. |
+| English | Upgrade 1.2.0 in place with the same signing key. Keep app storage intact. Long-press the icon or open the import or recovery screen. Signed touch and device settings roll back on a detected startup crash. APK updates require confirmation. Preview, copy, share or explicitly submit a public issue on GitHub. |
+
+[Launcher details and offline signing](docs/android-launcher-updates.md) · [Public issues](https://github.com/TrombeCryB/srwog-md-android/issues)
 
 <a id="android-graphics-recovery"></a>
 <a id="graphics-111"></a>

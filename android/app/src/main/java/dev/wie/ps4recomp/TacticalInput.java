@@ -52,7 +52,8 @@ final class TacticalInput {
         this.pad = pad;
         float density = surface.getResources().getDisplayMetrics().density;
         stick = new FloatingStick(density, sink);
-        taps = new TapSequence(density);
+        ReleaseFeed f = new UpdateStore(surface.getContext()).active();
+        taps = f == null ? new TapSequence(density) : new TapSequence(density, f.radius, f.gap);
     }
 
     private void checkHold() {
