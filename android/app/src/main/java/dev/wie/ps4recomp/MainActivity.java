@@ -281,8 +281,23 @@ public class MainActivity extends SDLActivity {
         }
     };
 
+    private StartupSession startup;
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        startup = new StartupSession(this);
+        // A task restored directly by Android after process death needs its driver environment.
+        if (!StartupSession.running) {
+            startup.reconcile();
+            try {
+                StartupPolicy gpu = new StartupPolicy(startup.value("probe"),
+                        new java.io.File(getApplicationInfo().nativeLibraryDir, "libvulkan_freedreno.so").isFile());
+                StartupPolicy.Plan plan = startup.auto(gpu);
+                if (plan != null) startup.prepare(plan);
+            } catch (Exception unavailable) {
+                android.util.Log.w("GraphicsBoot", "Unable to restore previous profile");
+            }
+        }
         guidePrefs = getSharedPreferences(PREFS_GUIDE, MODE_PRIVATE);
         String initialScale = System.getenv(SCALE_ENV);
         int fallback = SCALE_KEYS[SCALE_FIT_16X9].equals(initialScale) ? SCALE_FIT_16X9
@@ -291,6 +306,12 @@ public class MainActivity extends SDLActivity {
                 guidePrefs.getInt(KEY_DISPLAY_SCALE, fallback)));
         publishWindowScale();
         super.onCreate(savedInstanceState);
+        if (!StartupSession.running || mBrokenLibraries) {
+            if (!StartupSession.running) startActivity(new android.content.Intent(this, StartupActivity.class));
+            finish();
+            return;
+        }
+        startup.stage("创建游戏窗口");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyFullscreenImmersive();
         attachSurfaceGate();
@@ -336,6 +357,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     public void onPause() {
+        startup.foreground(false);
         if (controller != null) controller.clear();
         cancelTacticalInput();
         // A pending back press and auto-skip input belong to this foreground session.
@@ -348,6 +370,7 @@ public class MainActivity extends SDLActivity {
     @Override
     public void onResume() {
         super.onResume();
+        startup.foreground(true);
         if (overlayRoot == null) return;
         mainHandler.removeCallbacks(scenePollTask);
         mainHandler.post(scenePollTask);

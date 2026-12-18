@@ -15,7 +15,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/android_env.sh"
 
 PKG=dev.wie.ps4recomp
-MAIN_ACTIVITY=.MainActivity
+MAIN_ACTIVITY=dev.wie.ps4recomp.StartupActivity
 PS4RECOMP_ROOT="${PS4RECOMP_ROOT:-$(cd "$ROOT/.." && pwd)}"
 PS4RECOMP_OUT_DIR="${PS4RECOMP_OUT_DIR:-$PS4RECOMP_ROOT/build-android}"
 AP0_DIR="${AP0_DIR:-}"

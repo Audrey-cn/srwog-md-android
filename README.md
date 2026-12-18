@@ -150,6 +150,21 @@ Use a Vulkan-capable ARM64 device running Android 8.0 or later. Supply your own 
 
 ---
 
+## Android graphics recovery
+
+On launch, a separate process checks the system Vulkan device, texture compression, dynamic rendering, synchronization and Android surface formats. Supported Adreno devices prefer bundled Turnip. Other GPUs use the system driver when the required capabilities are available. A capability check cannot guarantee that every shader will compile.
+
+After an early crash, launch the game again to try a compatible fallback. A second consecutive startup failure opens recovery. On supported launchers, long-press the app icon and choose **图形与启动** to open it manually. Close the game before changing drivers.
+
+- **自动修复并启动** retries with an available profile. **兼容模式启动** isolates renderer caches and requests synchronous presentation without startup shader warmup.
+- **使用 Turnip** and **使用系统 Vulkan** select normal operation. The last successful profile is remembered after 300 frames.
+- **清理着色器缓存** removes renderer caches only. The next launch can take longer.
+- **导出诊断报告** writes `graphics-report.txt` in the app's external files directory. Tap the confirmation to share it. The report contains device, driver and startup details without save data or raw system logs.
+
+When building with precompiled JNI libraries, include `libstartup_probe.so` from `android/native/startup_probe.c` (link against `android` and `vulkan`) and set `SDL3_SRC` to the version of the packaged SDL library. For in-place updates of the legacy Turnip package, use `-PsrwTurnipUpgrade=true` and the original signing key. Keep the default application ID for standard installations.
+
+---
+
 ## Engineering Retrospective & Reusable Agent Skills
 
 We documented the complete M0 → M6.1 journey and distilled the battle-tested methodologies into reusable **AI Agent Skills**:

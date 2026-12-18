@@ -55,10 +55,14 @@ android {
 
     defaultConfig {
         applicationId 'dev.wie.ps4recomp'
+        if (providers.gradleProperty('srwTurnipUpgrade').orNull == 'true') {
+            applicationIdSuffix '.turnip'
+            versionNameSuffix '-turnip'
+        }
         minSdk 26
         targetSdk 34
-        versionCode 7
-        versionName '1.1.0'
+        versionCode 8
+        versionName '1.1.1'
 
         ndk {
             abiFilters 'arm64-v8a'
@@ -201,4 +205,31 @@ if (!ciJavaOnly && !usePrebuiltJni) {
         dependsOn copySdl3
         dependsOn copyTurnip
     }
+}
+
+// The SDK-only CI shell has no SDL binary. For playable builds the JNI registration
+// signatures must agree before ART sees them (nativeSetupJNI changed in SDL 3.4).
+if (!ciJavaOnly) {
+    def verifyRuntime = tasks.register('verifySdlRuntime') {
+        def glue = file("${sdl3Src}/android-project/app/src/main/java/org/libsdl/app/SDLActivity.java")
+        def binary = usePrebuiltJni ? file("${prebuiltJniDir}/arm64-v8a/libSDL3.so") :
+                file("${sdl3Root}/lib/libSDL3.so")
+        inputs.files(glue, binary)
+        doLast {
+            if (usePrebuiltJni && !file("${prebuiltJniDir}/arm64-v8a/libstartup_probe.so").isFile()) {
+                throw new GradleException('Include the Android startup probe in the prebuilt JNI directory.')
+            }
+            def source = glue.getText('UTF-8')
+            def version = ['MAJOR', 'MINOR', 'MICRO'].collect { part ->
+                def match = source =~ /SDL_${part}_VERSION\s*=\s*(\d+)/
+                if (!match.find()) throw new GradleException("Missing SDL ${part} version in Java sources")
+                match.group(1)
+            }.join('.')
+            def revision = new String(binary.bytes, 'ISO-8859-1') =~ /SDL-release-(\d+\.\d+\.\d+)/
+            if (revision.find() && revision.group(1) != version) {
+                throw new GradleException("SDL JNI mismatch: library ${revision.group(1)}, Java ${version}. Set SDL3_SRC to the matching release.")
+            }
+        }
+    }
+    tasks.named('preBuild') { dependsOn verifyRuntime }
 }

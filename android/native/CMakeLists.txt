@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 project(ps4recomp_android C CXX ASM)
+add_library(startup_probe SHARED startup_probe.c)
+target_link_libraries(startup_probe PRIVATE vulkan android)
+target_link_options(startup_probe PRIVATE "-Wl,-z,max-page-size=16384")
 
 # ---------------------------------------------------------------------------------------------
 # Inputs
