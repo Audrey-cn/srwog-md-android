@@ -6,12 +6,12 @@
 
 [简体中文](#zh-cn) · [日本語](#ja) · [한국어](#ko) · [English](#en)
 
-**PS4 x86-64 → Android ARM64 Ahead-of-Time Static Recompilation · Vulkan (Turnip) · Zero-Emulator Direct Touch**
+**PS4 x86-64 → Android ARM64 Ahead-of-Time Static Recompilation · System Vulkan / Turnip · Direct Touch**
 
 [![Platform](https://img.shields.io/badge/Platform-Android%20ARM64%20(API%2026%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com/)
 [![Graphics](https://img.shields.io/badge/Renderer-Vulkan%20%2B%20Turnip%201.4.370-AC162C?style=flat-square&logo=vulkan&logoColor=white)](https://www.vulkan.org/)
-[![Release](https://img.shields.io/badge/Milestone-M6.3%20Virtual%20Pad-0A66C2?style=flat-square)](#highlights--engineering-achievements)
-[![APK](https://img.shields.io/badge/Release%20APK-14%20MB%20(R8)-6F42C1?style=flat-square)](#build-a-local-byog-copy)
+[![Release](https://img.shields.io/badge/Android-1.1.1%20Graphics%20Recovery-0A66C2?style=flat-square)](#graphics-111)
+[![APK](https://img.shields.io/badge/APK-Separate%20game%20data-6F42C1?style=flat-square)](#build-a-local-byog-copy)
 [![BYOG](https://img.shields.io/badge/Assets-BYOG%20Only%20(Zero%20Copyrighted%20Data)-D97706?style=flat-square)](#legal--non-commercial-study-disclaimer)
 [![License](https://img.shields.io/badge/License-GPL--2.0-blue?style=flat-square)](LICENSE)
 
@@ -22,6 +22,19 @@
 *Real Android hardware capture (`Snapdragon 7+ Gen 2`, Turnip Vulkan 1.4.370, 5-tap CAS clarity, zero virtual gamepad clutter).*
 
 </div>
+
+---
+
+<a id="android-graphics-recovery"></a>
+<a id="graphics-111"></a>
+
+## 1.1.1 · 图形与启动 / グラフィックスと起動 / 그래픽 및 시작 / Graphics & startup
+
+[简体中文](#zh-cn) · [日本語](#ja) · [한국어](#ko) · [English](#en)
+
+<img src="docs/showcase/05_graphics_recovery.png" width="760" alt="Graphics recovery on a Lenovo Y700 showing Turnip, system Vulkan, compatibility mode, cache cleanup and report sharing" />
+
+**Lenovo Y700 · Adreno 840 · Android 16** — System Vulkan 1.4.295 and Turnip 1.4.370 both reached the title sequence at 1080p. The recovery screen lists only the driver options available on the device.
 
 ---
 
@@ -40,6 +53,17 @@
 ## 简体中文 · 新功能与操作
 
 适用于支持 Vulkan 的 Android 8.0 及以上 ARM64 设备。请自备合法持有的游戏数据。APK 与数据包分开存放，[构建与数据目录](#build-a-local-byog-copy)见下文。四语说明不改变游戏内语言。
+
+### 1.1.1 · 启动闪退怎么办
+
+首次启动会检查系统 Vulkan 的功能和显示格式。支持的 Adreno 设备优先使用内置 Turnip，其他 GPU 使用符合要求的系统驱动。**玄戒 O3 尚未实机验证。**
+
+1. **首次闪退**后再次打开游戏。检测到启动崩溃时，程序会尝试兼容模式，有可用的备用驱动时会切换驱动。连续两次启动失败会打开恢复页。
+2. **手动打开**时先退出游戏，在支持快捷方式的桌面长按图标，选择「图形与启动」。可选「自动修复并启动」或「兼容模式启动」。兼容模式隔离缓存，跳过着色器预热并关闭异步呈现。
+3. **恢复常规模式**时选择「使用 Turnip」或「使用系统 Vulkan」。启动稳定显示 300 帧后会记住成功的配置。「清理着色器缓存」保留存档，下次启动可能较慢。
+4. **反馈问题**时点「导出诊断报告」，再点底部提示分享 `graphics-report.txt`。报告包含设备、驱动、最近启动阶段和异常退出信息，不含存档或原始系统日志。
+
+### 操作指南
 
 | 操作 | 用法 |
 |---|---|
@@ -60,6 +84,17 @@
 
 Vulkan 対応の Android 8.0 以上の ARM64 端末が対象です。ご自身で正規に入手したゲームデータを APK とは別に用意してください。[ビルドとデータの配置](#build-a-local-byog-copy)を参照してください。このガイドの言語を選んでもゲーム内の言語は変わりません。
 
+### 1.1.1 · 起動時に終了する場合
+
+起動時にシステムの Vulkan 機能と表示形式を確認します。対応する Adreno では内蔵の Turnip を優先し、その他の GPU では要件を満たすシステムドライバーを使います。**Xring O3 での実機確認はまだ行っていません。**
+
+1. **起動直後に終了したら**もう一度開いてください。クラッシュが検出されると互換モードで再試行し、利用できる別のドライバーがあれば切り替えます。起動に 2 回続けて失敗すると復旧画面が開きます。
+2. **手動で開くには**ゲームを終了し、ショートカット対応のホーム画面でアイコンを長押しして「图形与启动」を選びます。「自动修复并启动」で自動復旧、「兼容模式启动」で互換モードを選べます。互換モードではキャッシュを分け、シェーダーの事前準備と非同期表示を無効にします。
+3. **通常モードに戻すには**「使用 Turnip」または「使用系统 Vulkan」を選びます。300 フレームの安定表示後に設定が保存されます。「清理着色器缓存」はセーブデータを残しますが、次の起動に時間がかかることがあります。
+4. **不具合を報告するには**「导出诊断报告」を選び、下部のメッセージをタップして `graphics-report.txt` を共有します。端末、ドライバー、起動段階、異常終了の情報が含まれます。セーブデータやシステムログの原文は含まれません。
+
+### 操作ガイド
+
 | 項目 | 操作方法 |
 |---|---|
 | ゲームパッド | Android 標準のゲームパッドモードを使います。下の A は ×、右の B は ○、左の X は □、上の Y は △ です。Start は OPTIONS、Select はタッチパッドの押し込みに対応します。方向キー、左右スティック、L1/R1、アナログ L2/R2、L3/R3 が使えます。画面に触れるとタッチ操作に戻ります。 |
@@ -79,6 +114,17 @@ Vulkan 対応の Android 8.0 以上の ARM64 端末が対象です。ご自身�
 
 Vulkan을 지원하는 Android 8.0 이상 ARM64 기기가 필요합니다. 정식으로 소유한 게임 데이터를 APK와 별도로 준비하세요. [빌드 및 데이터 배치](#build-a-local-byog-copy)를 참고하세요. 안내서의 언어를 바꿔도 게임 내 언어는 바뀌지 않습니다.
 
+### 1.1.1 · 시작 중 게임이 종료될 때
+
+게임을 시작할 때 시스템 Vulkan 기능과 화면 형식을 확인합니다. 지원되는 Adreno 기기에서는 내장 Turnip을 우선 사용하며, 다른 GPU에서는 요구 사항을 충족하는 시스템 드라이버를 사용합니다. **Xring O3 실기기에서는 아직 확인하지 않았습니다.**
+
+1. **시작 중 종료되면** 게임을 다시 여세요. 충돌이 감지되면 호환 모드로 다시 시도하며, 사용 가능한 다른 드라이버가 있으면 전환합니다. 두 번 연속 시작에 실패하면 복구 화면이 열립니다.
+2. **직접 열려면** 게임을 종료하고 바로가기를 지원하는 홈 화면에서 아이콘을 길게 누른 뒤 「图形与启动」을 선택하세요. 「自动修复并启动」은 자동 복구, 「兼容模式启动」은 호환 모드입니다. 호환 모드에서는 캐시를 분리하고 셰이더 사전 준비와 비동기 화면 표시를 끕니다.
+3. **일반 모드로 돌아가려면** 「使用 Turnip」 또는 「使用系统 Vulkan」을 선택하세요. 300프레임이 안정적으로 표시되면 설정을 기억합니다. 「清理着色器缓存」을 눌러도 저장 데이터는 유지되며, 다음 시작은 느릴 수 있습니다.
+4. **문제를 제보하려면** 「导出诊断报告」를 누르고 하단 안내를 눌러 `graphics-report.txt`를 공유하세요. 기기, 드라이버, 마지막 시작 단계와 비정상 종료 정보가 포함됩니다. 저장 데이터와 원본 시스템 로그는 포함되지 않습니다.
+
+### 조작 가이드
+
 | 항목 | 조작법 |
 |---|---|
 | 게임패드 | Android 표준 게임패드 모드를 사용하세요. 아래 A는 ×, 오른쪽 B는 ○, 왼쪽 X는 □, 위 Y는 △입니다. Start는 OPTIONS, Select는 터치패드 클릭에 해당합니다. 방향키, 양쪽 스틱, L1/R1, 아날로그 L2/R2, L3/R3을 지원합니다. 화면을 터치하면 터치 조작으로 돌아갑니다. |
@@ -97,6 +143,17 @@ Vulkan을 지원하는 Android 8.0 이상 ARM64 기기가 필요합니다. 정�
 ## English · New features and controls
 
 Use a Vulkan-capable ARM64 device running Android 8.0 or later. Supply your own legally obtained game data separately from the APK. See [local builds and data layout](#build-a-local-byog-copy). These translations cover the guide only. The game keeps its original language.
+
+### 1.1.1 · If the game closes at startup
+
+A separate process checks system Vulkan features and surface formats before the game loads. Supported Adreno GPUs prefer bundled Turnip. Other GPUs use the system driver if it meets the requirements. **Xring O3 has not been tested on hardware.**
+
+1. **Reopen the game** after an early crash. If the crash is detected, the next launch tries compatibility mode and switches drivers when an alternative is available. Two consecutive startup failures open recovery.
+2. **Open recovery manually** by closing the game, holding the app icon on a launcher that supports shortcuts and choosing **图形与启动**. Choose **自动修复并启动** for automatic repair or **兼容模式启动** for an isolated cache, synchronous presentation and no startup shader warm-up.
+3. **Return to normal mode** with **使用 Turnip** or **使用系统 Vulkan**. The app remembers a successful profile after 300 frames. **清理着色器缓存** leaves saves intact. The next launch may take longer.
+4. **Report a problem** by tapping **导出诊断报告**, then tap the confirmation to share `graphics-report.txt`. It includes device, driver, startup stage and exit details. Saves and raw system logs stay on the device.
+
+### Controls
 
 | Control | How to use it |
 |---|---|
@@ -150,21 +207,6 @@ Use a Vulkan-capable ARM64 device running Android 8.0 or later. Supply your own 
 
 ---
 
-## Android graphics recovery
-
-On launch, a separate process checks the system Vulkan device, texture compression, dynamic rendering, synchronization and Android surface formats. Supported Adreno devices prefer bundled Turnip. Other GPUs use the system driver when the required capabilities are available. A capability check cannot guarantee that every shader will compile.
-
-After an early crash, launch the game again to try a compatible fallback. A second consecutive startup failure opens recovery. On supported launchers, long-press the app icon and choose **图形与启动** to open it manually. Close the game before changing drivers.
-
-- **自动修复并启动** retries with an available profile. **兼容模式启动** isolates renderer caches and requests synchronous presentation without startup shader warmup.
-- **使用 Turnip** and **使用系统 Vulkan** select normal operation. The last successful profile is remembered after 300 frames.
-- **清理着色器缓存** removes renderer caches only. The next launch can take longer.
-- **导出诊断报告** writes `graphics-report.txt` in the app's external files directory. Tap the confirmation to share it. The report contains device, driver and startup details without save data or raw system logs.
-
-When building with precompiled JNI libraries, include `libstartup_probe.so` from `android/native/startup_probe.c` (link against `android` and `vulkan`) and set `SDL3_SRC` to the version of the packaged SDL library. For in-place updates of the legacy Turnip package, use `-PsrwTurnipUpgrade=true` and the original signing key. Keep the default application ID for standard installations.
-
----
-
 ## Engineering Retrospective & Reusable Agent Skills
 
 We documented the complete M0 → M6.1 journey and distilled the battle-tested methodologies into reusable **AI Agent Skills**:
@@ -190,6 +232,12 @@ We documented the complete M0 → M6.1 journey and distilled the battle-tested m
   - `ZSTD_ROOT` (compatible Zstandard source tree) and `FFMPEG_ROOT` (Android build, if enabled).
   - `TURNIP_ROOT` (directory containing `libvulkan_freedreno.so`; defaults to repo-local `third_party/turnip`).
 
+### Updating an existing installation
+
+When building with precompiled JNI libraries, include `libstartup_probe.so` from `android/native/startup_probe.c` (link against `android` and `vulkan`) and set `SDL3_SRC` to the version of the packaged SDL library. For in-place updates of the legacy Turnip package, use `-PsrwTurnipUpgrade=true` and the original signing key. Keep the default application ID for standard installations.
+
+Keep the package name and signing key unchanged for in-place updates. The build checks the SDL release string when available to catch mismatches between Java and native code before launch.
+
 ### Compile & Package Locally
 
 ```sh
@@ -209,11 +257,15 @@ Replace `<applicationId>` with the installed package name (for example, `dev.wie
 
 ```text
 /sdcard/Android/data/<applicationId>/files/
-├── render_scale.txt  (optional)
+├── guest_image.bin
+├── render_scale.txt      (optional)
+├── graphics-report.txt   (after manual export)
+├── saves/                (created by the game)
 └── app0/
-    ├── guest_image.bin
     └── (your local BYOG .zpsarc / .cpk / data files)
 ```
+
+This layout matches the tested Android runtime. Keep the generated image beside `app0/` when the guest opens `guest_image.bin` relative to the base directory. Existing installations using a different runtime may have a different layout. Leave working data and saves in place during an APK update.
 
 ### Release, R8, & CI Notes
 - **GitHub CI** compiles and verifies an unsigned, **non-playable** Java/R8 shell against real SDL glue (`test_release_apk.py`). It never fetches, builds, or publishes BYOG data, translated guest code, or playable APKs.
