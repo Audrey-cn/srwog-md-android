@@ -268,13 +268,23 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(PipelineSelection& se
         } else {
             info.hw.fs.dual_source_blending = false;
         }
+        // PS4Recomp: a PS input that refers to a parameter the VS does not export reads
+        // undefined data on GCN; strict Vulkan drivers (e.g. Qualcomm AdrenoVK on Adreno 8xx)
+        // reject pipeline linking ("input v_locN not declared in output from previous stage").
+        // Treat out-of-range inputs as default (0) values, matching gcn_recompiler.cpp.
+        const bool has_gs_or_tess =
+            regs.stage_enable.IsStageEnabled(static_cast<u32>(HwStage::Geometry)) ||
+            regs.stage_enable.IsStageEnabled(static_cast<u32>(HwStage::Local));
+        const u32 vs_param_exports = regs.vs_output_config.NumExports();
         const auto& ps_inputs = regs.ps_inputs;
         for (u32 i = 0; i < regs.num_interp; i++) {
+            const bool missing_export =
+                !has_gs_or_tess && ps_inputs[i].input_offset >= vs_param_exports;
             info.hw.fs.inputs[i] = {
                 .param_index = u8(ps_inputs[i].input_offset),
-                .is_default = bool(ps_inputs[i].use_default),
-                .is_flat = bool(ps_inputs[i].flat_shade),
-                .default_value = u8(ps_inputs[i].default_value),
+                .is_default = bool(ps_inputs[i].use_default || missing_export),
+                .is_flat = bool(missing_export ? false : ps_inputs[i].flat_shade),
+                .default_value = u8(missing_export ? 0 : ps_inputs[i].default_value),
             };
         }
         for (u32 i = 0; i < Shader::MaxColorBuffers; i++) {

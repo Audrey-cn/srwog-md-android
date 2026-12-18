@@ -2,7 +2,7 @@ package dev.wie.ps4recomp;
 
 import java.nio.charset.StandardCharsets;
 
-/** Compile with SavePicker.java, ChamferDrawable.java and the Android SDK jar. */
+/** Compile with SavePicker.java, HudPlateDrawable.java and the Android SDK jar. */
 public final class SavePickerTest {
     private static byte[] utf8(String value) { return value.getBytes(StandardCharsets.UTF_8); }
 

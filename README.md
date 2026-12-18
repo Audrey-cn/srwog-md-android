@@ -10,7 +10,7 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Android%20ARM64%20(API%2026%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com/)
 [![Graphics](https://img.shields.io/badge/Renderer-Vulkan%20%2B%20Turnip%201.4.370-AC162C?style=flat-square&logo=vulkan&logoColor=white)](https://www.vulkan.org/)
-[![Release](https://img.shields.io/badge/Milestone-M6.1%20Hardened-0A66C2?style=flat-square)](#highlights--engineering-achievements)
+[![Release](https://img.shields.io/badge/Milestone-M6.3%20Virtual%20Pad-0A66C2?style=flat-square)](#highlights--engineering-achievements)
 [![APK](https://img.shields.io/badge/Release%20APK-14%20MB%20(R8)-6F42C1?style=flat-square)](#build-a-local-byog-copy)
 [![BYOG](https://img.shields.io/badge/Assets-BYOG%20Only%20(Zero%20Copyrighted%20Data)-D97706?style=flat-square)](#legal--non-commercial-study-disclaimer)
 [![License](https://img.shields.io/badge/License-GPL--2.0-blue?style=flat-square)](LICENSE)
@@ -22,6 +22,16 @@
 *Real Android hardware capture (`Snapdragon 7+ Gen 2`, Turnip Vulkan 1.4.370, 5-tap CAS clarity, zero virtual gamepad clutter).*
 
 </div>
+
+---
+
+## Real-Device Showcase (`Android ARM64 · M6.1`)
+
+| Pilot Cut-In (`60 FPS · Hardware HEVC`) | Lunar Tactical Grid (`AOT Direct Touch`) |
+| :---: | :---: |
+| <img src="docs/showcase/01_cutin_720p_hevc.webp" alt="Pilot cut-in running smoothly on Android ARM64" width="100%" /> | <img src="docs/showcase/02_tactical_map_clean.webp" alt="Clean lunar tactical map with zero D-pad clutter" width="100%" /> |
+| **Original M6.1 Command Wheel (Tactical Map)** | **Unified Intermission Rotary & Smart Scale** |
+| <img src="docs/showcase/03_rotary_wheel_map.webp" alt="7-wing cold-blue steel rotary wheel on tactical map" width="100%" /> | <img src="docs/showcase/04_intermission_unified_rotary.webp" alt="Unified rotary wheel in intermission menu" width="100%" /> |
 
 ---
 
@@ -128,21 +138,11 @@ Use a Vulkan-capable ARM64 device running Android 8.0 or later. Supply your own 
 
 ---
 
-## Real-Device Showcase (`Android ARM64 · M6.1`)
-
-| Pilot Cut-In (`60 FPS · Hardware HEVC`) | Lunar Tactical Grid (`AOT Direct Touch`) |
-| :---: | :---: |
-| <img src="docs/showcase/01_cutin_720p_hevc.webp" alt="Pilot cut-in running smoothly on Android ARM64" width="100%" /> | <img src="docs/showcase/02_tactical_map_clean.webp" alt="Clean lunar tactical map with zero D-pad clutter" width="100%" /> |
-| **Original M6.1 Command Wheel (Tactical Map)** | **Unified Intermission Rotary & Smart Scale** |
-| <img src="docs/showcase/03_rotary_wheel_map.webp" alt="7-wing cold-blue steel rotary wheel on tactical map" width="100%" /> | <img src="docs/showcase/04_intermission_unified_rotary.webp" alt="Unified rotary wheel in intermission menu" width="100%" /> |
-
----
-
 ## Highlights & Engineering Achievements
 
 - **Ahead-of-Time (AOT) Native ARM64 Execution**: Statically translates PS4 x86-64 binaries via `PS4Recomp` into native ARM64 C/C++ (`libmain.so`), avoiding dynamic JIT overhead on mobile CPUs.
 - **Dual-Track Vulkan + Turnip ICD**: Uses the adapted `shadPS4` Vulkan backend with runtime Turnip (`libvulkan_freedreno.so`) loading on Adreno GPUs and automatic fallback to system Vulkan.
-- **[Touch and gamepad controls](#en)** — Tap map tiles and supported menu rows, drag to move the analog stick, or use a Bluetooth or USB controller. The scrollable command wheel includes eight commands.
+- **[Touch and gamepad controls](#en)** — Tap map tiles and supported menu rows, drag to move the analog stick, or use a Bluetooth or USB controller. The scrollable command wheel includes nine commands, including the optional multi-touch virtual pad.
 - **Extreme Storage & Media Optimization**:
   - Seekable **Zstd-19 `.zpsarc`** VFS streaming + **720p HEVC `AMediaCodec` (`sw=0`)** hardware movie decode cut local BYOG footprint from **12 GB → 6.8 GB (-43%)**.
   - R8 + native symbol stripping keeps the Release APK at **14 MB**.
@@ -207,9 +207,18 @@ Replace `<applicationId>` with the installed package name (for example, `dev.wie
 
 ---
 
-## Credits & License
+## Credits, Special Thanks & License
+
+> [!NOTE]
+> **Special Thanks / 特别鸣谢 — [@TrombeCryB](https://github.com/TrombeCryB)**
+> Huge thanks to **[@TrombeCryB](https://github.com/TrombeCryB)** for **[PR #4](https://github.com/Audrey-cn/srwog-md-android/pull/4)**, which contributed native Android Gamepad support, the interactive Save/Load picker with overwrite confirmation, the invisible analog stick, background-resume preservation, Adreno 840 Turnip 1080p & async presentation, 4-language controls documentation, and 8 automated test suites.
+> Huge thanks also for **[PR #5](https://github.com/Audrey-cn/srwog-md-android/pull/5)** (double-tap Circle confirmation, stricter map and menu touch targets, standalone JVM regression tests) and **[PR #6](https://github.com/Audrey-cn/srwog-md-android/pull/6)** (optional multi-touch virtual pad with live transparency slider on wheel item nine, plus hold-R1+Circle fast-forward with release and timeout safeguards during battle playback and dialogue).
+> 特别鸣谢 **[@TrombeCryB](https://github.com/TrombeCryB)** 在 **[PR #4](https://github.com/Audrey-cn/srwog-md-android/pull/4)** 中的高质量贡献：补全了 Android 原生手柄、交互式存/读档弹窗、隐形左摇杆、双击返回后台保活、Adreno 840 Turnip 1080p 与异步呈现优化、四语操作说明及 8 套自动化测试。
+> 同样感谢 **[PR #5](https://github.com/Audrey-cn/srwog-md-android/pull/5)**（双击直接确认 ○、地图与菜单触点加固、JVM 回归测试）与 **[PR #6](https://github.com/Audrey-cn/srwog-md-android/pull/6)**（轮盘第 9 项可选多点虚拟按键与实时透明度滑条、战斗演出与对话中按住 R1＋○ 快进及松手/超时保护）。
 
 - **Android ARM64 Port, Direct Touch UX & M6.1 Hardening**: **[Audrey-cn](https://github.com/Audrey-cn)**
+- **Gamepad, Interactive Save Picker, Invisible Stick & Adreno 840 Async Presentation (PR #4)**: **[TrombeCryB](https://github.com/TrombeCryB)**
+- **Double-Tap Circle, Touch Target Hardening (PR #5) and Optional Virtual Pad with Hold-to-Fast-Forward (PR #6)**: **[TrombeCryB](https://github.com/TrombeCryB)**
 - **Upstream Foundations**: Built on [PS4Recomp](https://github.com/wie-project/PS4Recomp) (`wie-project`), with components and inspiration from `shadPS4`, `SDL3`, `Mesa Turnip`, and `OpenOrbis`.
 - **License**: Source code is licensed under [GPL-2.0](LICENSE) (plus respective third-party notices). This license covers **code only** and does not grant rights to any commercial game assets or trademarks.
 

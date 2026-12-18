@@ -13,23 +13,36 @@ set -euo pipefail
 
 variant=debug
 debug_release=false
-byog_icon=false
+byog_icon=auto
 for option in "$@"; do
     case "$option" in
         --release) variant=release ;;
         --debug-key) debug_release=true ;;
         --byog-icon) byog_icon=true ;;
-        *) echo "Usage: $0 [--release [--debug-key] | --byog-icon]" >&2; exit 2 ;;
+        --no-byog-icon) byog_icon=false ;;
+        *) echo "Usage: $0 [--release [--debug-key]] [--byog-icon | --no-byog-icon]" >&2; exit 2 ;;
     esac
 done
-if { [ "$debug_release" = true ] && [ "$variant" != release ]; } ||
-   { [ "$byog_icon" = true ] && [ "$variant" != debug ]; }; then
-    echo '--debug-key requires --release; --byog-icon is debug-only.' >&2
+if [ "$debug_release" = true ] && [ "$variant" != release ]; then
+    echo '--debug-key requires --release.' >&2
     exit 2
 fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/android_env.sh"
+
+# Auto-enable local BYOG launcher icon when a local icon file is present (never committed to Git).
+if [ "$byog_icon" = auto ]; then
+    if [ -n "${SRW_BYOG_ICON:-}" ] && [ -f "${SRW_BYOG_ICON}" ]; then
+        byog_icon=true
+        echo "Using local BYOG icon from SRW_BYOG_ICON=${SRW_BYOG_ICON}"
+    elif [ -f "$ROOT/local-byog-icon.png" ]; then
+        byog_icon=true
+        echo "Using local BYOG icon from $ROOT/local-byog-icon.png"
+    else
+        byog_icon=false
+    fi
+fi
 
 PS4RECOMP_ROOT="${PS4RECOMP_ROOT:-$(cd "$ROOT/.." && pwd)}"
 PS4RECOMP_OUT_DIR="${PS4RECOMP_OUT_DIR:-$PS4RECOMP_ROOT/build-android}"
@@ -66,7 +79,7 @@ fi
 
 cd "$ROOT"
 if [ "$variant" = release ]; then
-    bash gradlew -PsrwCiJavaOnly=false -PsrwLocalByogIcon=false \
+    bash gradlew -PsrwCiJavaOnly=false "-PsrwLocalByogIcon=$byog_icon" \
         "-PsrwAllowDebugRelease=$debug_release" :app:assembleRelease
 
     if [ "$debug_release" = true ] || [ -n "${SRW_RELEASE_KEYSTORE:-}" ]; then

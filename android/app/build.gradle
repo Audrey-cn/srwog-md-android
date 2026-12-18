@@ -16,6 +16,8 @@ def ffmpegRoot = System.getenv('FFMPEG_ROOT') ?: new File(projectDir, '../../thi
 def ciJavaOnly = providers.gradleProperty('srwCiJavaOnly').orElse('false').get() == 'true'
 def localByogIcon = providers.gradleProperty('srwLocalByogIcon').orElse('false').get() == 'true'
 def debugKeyRelease = providers.gradleProperty('srwAllowDebugRelease').orElse('false').get() == 'true'
+def prebuiltJniDir = providers.gradleProperty('srwPrebuiltJniDir').orElse('').get()
+def usePrebuiltJni = !ciJavaOnly && !prebuiltJniDir.isEmpty()
 def turnipDir = file(System.getenv('TURNIP_ROOT') ?: new File(repoRoot, 'third_party/turnip'))
 if (ciJavaOnly) layout.buildDirectory.set(layout.projectDirectory.dir('build/ci-java-only'))
 def zstdRoot = System.getenv('ZSTD_ROOT')
@@ -33,11 +35,18 @@ if (configuredReleaseSigning && debugKeyRelease) {
 if (ciJavaOnly && (localByogIcon || debugKeyRelease || configuredReleaseSigning)) {
     throw new GradleException('The asset-free CI lane must not use BYOG icons or signing keys.')
 }
-if (localByogIcon && !(System.getenv('SRW_BYOG_ICON') && System.getenv('SRW_BYOG_ICON_SCRIPT'))) {
-    throw new GradleException('The debug-only BYOG icon requires SRW_BYOG_ICON and SRW_BYOG_ICON_SCRIPT.')
+def defaultLocalIconFile = file('../local-byog-icon.png')
+def defaultLocalIconScript = file('../scripts/generate_byog_icon.py')
+def localIconSrcEnv = System.getenv('SRW_BYOG_ICON')
+def localIconScriptEnv = System.getenv('SRW_BYOG_ICON_SCRIPT')
+def localIconSrc = localByogIcon ? (localIconSrcEnv ? file(localIconSrcEnv) : defaultLocalIconFile) : null
+def localIconScript = localByogIcon ? (localIconScriptEnv ? file(localIconScriptEnv) : defaultLocalIconScript) : null
+if (localByogIcon && (!localIconSrc.isFile() || !localIconScript.isFile())) {
+    throw new GradleException(
+        "BYOG icon enabled (-PsrwLocalByogIcon=true) but missing icon (${localIconSrc}) or script (${localIconScript}). " +
+        "Place a local icon at android/local-byog-icon.png or set SRW_BYOG_ICON."
+    )
 }
-def localIconSrc = localByogIcon ? file(System.getenv('SRW_BYOG_ICON')) : null
-def localIconScript = localByogIcon ? file(System.getenv('SRW_BYOG_ICON_SCRIPT')) : null
 
 android {
     namespace 'dev.wie.ps4recomp'
@@ -48,14 +57,14 @@ android {
         applicationId 'dev.wie.ps4recomp'
         minSdk 26
         targetSdk 34
-        versionCode 6
-        versionName '1.0.0'
+        versionCode 7
+        versionName '1.1.0'
 
         ndk {
             abiFilters 'arm64-v8a'
         }
 
-        if (!ciJavaOnly) {
+        if (!ciJavaOnly && !usePrebuiltJni) {
             externalNativeBuild {
                 cmake {
                     arguments '-DANDROID_STL=c++_shared',
@@ -78,7 +87,9 @@ android {
     sourceSets.main {
         // SDLActivity and its Java glue live in the SDL3 source tree.
         java.srcDirs += ["${sdl3Src}/android-project/app/src/main/java"]
-        if (!ciJavaOnly) {
+        if (usePrebuiltJni) {
+            jniLibs.srcDirs = [prebuiltJniDir]
+        } else if (!ciJavaOnly) {
             jniLibs.srcDirs = ["${buildDir}/generated/sdl3JniLibs",
                                "${buildDir}/generated/turnipJniLibs",
                                "${buildDir}/generated/driverHookJniLibs"]
@@ -90,10 +101,10 @@ android {
         res.srcDirs = localByogIcon ? ["${buildDir}/generated/localPs4IconRes"] : ['src/fallbackRes']
     }
     sourceSets.release {
-        res.srcDirs = ['src/fallbackRes']
+        res.srcDirs = localByogIcon ? ["${buildDir}/generated/localPs4IconRes"] : ['src/fallbackRes']
     }
 
-    if (!ciJavaOnly) {
+    if (!ciJavaOnly && !usePrebuiltJni) {
         externalNativeBuild {
             cmake {
                 path '../native/CMakeLists.txt'
@@ -178,12 +189,14 @@ if (localByogIcon) {
                 '--src', localIconSrc.absolutePath,
                 '--out', "${buildDir}/generated/localPs4IconRes"
     }
-    tasks.matching { it.name == 'preDebugBuild' || it.name == 'mergeDebugResources' }.configureEach {
+    tasks.matching {
+        it.name in ['preDebugBuild', 'mergeDebugResources', 'preReleaseBuild', 'mergeReleaseResources']
+    }.configureEach {
         dependsOn prepareLocalPs4Icon
     }
 }
 
-if (!ciJavaOnly) {
+if (!ciJavaOnly && !usePrebuiltJni) {
     tasks.named('preBuild') {
         dependsOn copySdl3
         dependsOn copyTurnip
