@@ -10,7 +10,7 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Android%20ARM64%20(API%2026%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com/)
 [![Graphics](https://img.shields.io/badge/Renderer-Vulkan%20%2B%20Turnip%201.4.370-AC162C?style=flat-square&logo=vulkan&logoColor=white)](https://www.vulkan.org/)
-[![Release](https://img.shields.io/badge/Android-1.4.0%20Launcher-0A66C2?style=flat-square)](#launcher-140)
+[![Release](https://img.shields.io/badge/Android-1.5.0%20Launcher-0A66C2?style=flat-square)](#launcher-150)
 [![APK](https://img.shields.io/badge/APK-Separate%20game%20data-6F42C1?style=flat-square)](#build-a-local-byog-copy)
 [![BYOG](https://img.shields.io/badge/Assets-BYOG%20Only%20(Zero%20Copyrighted%20Data)-D97706?style=flat-square)](#legal--non-commercial-study-disclaimer)
 [![License](https://img.shields.io/badge/License-GPL--2.0-blue?style=flat-square)](LICENSE)
@@ -25,11 +25,22 @@
 
 ---
 
+<a id="launcher-150"></a>
+
+## 1.5.0 · 画质与存档 / 画質とセーブ / 화질 및 저장 데이터 / Graphics and saves
+
+[简体中文](#zh-cn) · [日本語](#ja) · [한국어](#ko) · [English](#en) · [Update protocol](docs/android-launcher-updates.md)
+
+**1.5.0 APK** · 直接覆盖安装，保留数据 · データを消さずに上書きインストール · 기존 앱을 삭제하지 않고 덮어 설치 · Install over the existing app with the same signing key.
+
+<details>
+<summary>1.4.0 / 1.3.0 · 历史版本 / 以前のバージョン / 이전 버전 / Previous releases</summary>
+
 <a id="launcher-140"></a>
 
 ## 1.4.0 · 热更新 / ホットアップデート / 핫 업데이트 / Native updates
 
-[Android APK](https://github.com/TrombeCryB/srwog-md-android/releases/download/v1.4.0/MoonDwellers-1.4.0.apk) · [Release](https://github.com/TrombeCryB/srwog-md-android/releases/tag/v1.4.0) · [Update protocol](docs/android-launcher-updates.md)
+[1.4.0 APK](https://github.com/TrombeCryB/srwog-md-android/releases/download/v1.4.0/MoonDwellers-1.4.0.apk) · [1.4.0 release](https://github.com/TrombeCryB/srwog-md-android/releases/tag/v1.4.0) · [Update protocol](docs/android-launcher-updates.md)
 
 | | |
 |---|---|
@@ -50,6 +61,8 @@
 | English | Upgrade 1.2.0 in place with the same signing key. Keep app storage intact. Long-press the icon or open the import or recovery screen. Signed touch and device settings roll back on a detected startup crash. APK updates require confirmation. Preview, copy, share or explicitly submit a public issue on GitHub. |
 
 [Launcher details and offline signing](docs/android-launcher-updates.md) · [Public issues](https://github.com/TrombeCryB/srwog-md-android/issues)
+
+</details>
 
 <a id="android-graphics-recovery"></a>
 <a id="graphics-111"></a>
@@ -79,6 +92,16 @@
 ## 简体中文 · 新功能与操作
 
 适用于支持 Vulkan 的 Android 8.0 及以上 ARM64 设备。请自备合法持有的游戏数据。APK 与数据包分开存放，[构建与数据目录](#build-a-local-byog-copy)见下文。四语说明不改变游戏内语言。
+
+### 1.5.0 · 从哪里打开新功能
+
+先保存并退出游戏，长按桌面图标，选择 **画质与存档**。如果桌面不支持快捷方式，也可以从数据导入页或图形恢复页进入画质和存档管理。
+
+- **画质与帧率**　可选自动、性能（720p）、均衡（900p）或高清（1080p）。可单独调整纹理过滤、锐化、着色器预热和异步呈现。打开帧率显示后点「保存设置」，下次启动生效。骁龙 870 可先试性能档。当前运行库支持显示 FPS，暂不支持手动限帧。
+- **存档管理**　导出单个存档或全部存档，导入本安卓版的 ZIP 时可预览冲突、确认覆盖并恢复上一次备份。卸载前请把 ZIP 保存到应用目录之外。
+- **游戏数据位置**　可在默认目录与 `Android/media` 间切换。两处共用存档，游戏资源不会自动迁移。新目录为空时需重新导入 `GameData.zip`。
+- **地图操作**　直接触控模式下，双指张开放大、捏合缩小，双指轻点仍为 ×。
+- **下载运行环境**　1.5.0 已内置第 6 版运行库，包含骁龙 870 启动时的内存对齐修复。后续可长按图标或在恢复页直接检查更新。服务器支持时可断点续传。
 
 ### 1.1.1 · 启动闪退怎么办
 
@@ -110,6 +133,16 @@
 
 Vulkan 対応の Android 8.0 以上の ARM64 端末が対象です。ご自身で正規に入手したゲームデータを APK とは別に用意してください。[ビルドとデータの配置](#build-a-local-byog-copy)を参照してください。このガイドの言語を選んでもゲーム内の言語は変わりません。
 
+### 1.5.0 · 新機能の使い方
+
+セーブしてゲームを終了し、ホーム画面でアイコンを長押しして **画质与存档** を選びます。ショートカットが使えない場合は、データの取り込み画面や復旧画面からも画質設定とセーブ管理を開けます。
+
+- **画质与帧率**　自動、軽量（720p）、標準（900p）、高画質（1080p）から選びます。異方性フィルタリング、シャープネス、シェーダーの事前準備、非同期表示、FPS 表示を個別に変更できます。「保存设置」で保存すると次回起動時に反映されます。現行版ではフレームレートの上限は指定できません。
+- **存档管理**　個別または全スロットを ZIP に書き出せます。この Android 版の ZIP を読み込む際は上書き対象を確認でき、直前のバックアップに戻せます。アンインストール前に ZIP をアプリの外に保存してください。
+- **游戏数据位置**　標準の場所と `Android/media` でセーブを共有します。ゲームデータは自動で移動しません。空の場所に切り替えたら `GameData.zip` を再度読み込んでください。
+- **マップ操作**　直接タッチ操作では指 2 本を開くと拡大、閉じると縮小、タップすると × です。
+- **下载运行环境**　同梱のランタイム第 6 版には Snapdragon 870 の起動時のメモリアラインメント修正が含まれます。アイコンの長押しや復旧画面から更新を確認できます。対応サーバーでは中断したダウンロードを再開できます。
+
 ### 1.1.1 · 起動時に終了する場合
 
 起動時にシステムの Vulkan 機能と表示形式を確認します。対応する Adreno では内蔵の Turnip を優先し、その他の GPU では要件を満たすシステムドライバーを使います。**Xring O3 での実機確認はまだ行っていません。**
@@ -140,6 +173,16 @@ Vulkan 対応の Android 8.0 以上の ARM64 端末が対象です。ご自身�
 
 Vulkan을 지원하는 Android 8.0 이상 ARM64 기기가 필요합니다. 정식으로 소유한 게임 데이터를 APK와 별도로 준비하세요. [빌드 및 데이터 배치](#build-a-local-byog-copy)를 참고하세요. 안내서의 언어를 바꿔도 게임 내 언어는 바뀌지 않습니다.
 
+### 1.5.0 · 새 기능 사용법
+
+저장 후 게임을 종료하고 홈 화면에서 아이콘을 길게 눌러 **画质与存档** 을 선택하세요. 바로가기를 지원하지 않는 기기에서는 데이터 가져오기 화면이나 복구 화면에서도 화질 설정과 저장 데이터 관리를 열 수 있습니다.
+
+- **画质与帧率**　자동, 성능(720p), 균형(900p), 고화질(1080p) 중에서 선택하세요. 이방성 필터링, 선명도, 셰이더 사전 준비, 비동기 화면 표시와 FPS 표시를 조절할 수 있습니다. ‘保存设置’를 누르면 다음 실행부터 적용됩니다. 현재 런타임은 프레임 제한을 지원하지 않습니다.
+- **存档管理**　슬롯 하나 또는 전체를 ZIP으로 내보낼 수 있습니다. 이 Android 버전의 ZIP을 가져올 때 덮어쓸 항목을 확인하고 이전 백업으로 복원할 수 있습니다. 앱을 삭제하기 전에 ZIP을 앱 폴더 밖에 보관하세요.
+- **游戏数据位置**　기본 경로와 `Android/media`는 저장 데이터를 공유합니다. 게임 파일은 자동으로 이동하지 않습니다. 빈 경로로 바꾸면 `GameData.zip`을 다시 가져오세요.
+- **지도 조작**　직접 터치 모드에서 두 손가락을 벌리면 확대하고 오므리면 축소합니다. 두 손가락으로 가볍게 누르면 ×가 입력됩니다.
+- **下载运行环境**　내장 런타임 6판에는 Snapdragon 870의 시작 시 메모리 정렬 문제 수정이 포함됩니다. 아이콘을 길게 누르거나 복구 화면에서 업데이트를 확인하세요. 서버가 지원하면 이어받을 수 있습니다.
+
 ### 1.1.1 · 시작 중 게임이 종료될 때
 
 게임을 시작할 때 시스템 Vulkan 기능과 화면 형식을 확인합니다. 지원되는 Adreno 기기에서는 내장 Turnip을 우선 사용하며, 다른 GPU에서는 요구 사항을 충족하는 시스템 드라이버를 사용합니다. **Xring O3 실기기에서는 아직 확인하지 않았습니다.**
@@ -169,6 +212,16 @@ Vulkan을 지원하는 Android 8.0 이상 ARM64 기기가 필요합니다. 정�
 ## English · New features and controls
 
 Use a Vulkan-capable ARM64 device running Android 8.0 or later. Supply your own legally obtained game data separately from the APK. See [local builds and data layout](#build-a-local-byog-copy). These translations cover the guide only. The game keeps its original language.
+
+### 1.5.0 · Getting started
+
+Save and exit the game. Long-press the app icon and choose **画质与存档**. If your launcher lacks shortcuts, the data import and recovery screens also offer graphics and save controls.
+
+- **画质与帧率** — Choose Auto, Performance (720p), Balanced (900p) or HD (1080p). Adjust anisotropic filtering, sharpening, shader warm-up, asynchronous presentation and the FPS overlay. Tap **保存设置** to apply on the next launch. The bundled runtime can display FPS but cannot cap it yet.
+- **存档管理** — Export one slot or all saves. Import a ZIP from this Android build, review conflicts before overwriting and restore the previous backup if needed. Store the ZIP outside the app before uninstalling.
+- **游戏数据位置** — The default directory and `Android/media` share saves. Switching leaves game files in place. Import `GameData.zip` again if the destination is empty.
+- **Map gestures** — In direct touch mode, spread two fingers to zoom in, pinch to zoom out or tap with both fingers for ×.
+- **下载运行环境** — Bundled runtime revision 6 includes the alignment fix for Snapdragon 870 startup crashes. Long-press the icon or open recovery to check for updates. Downloads can resume when the server supports range requests.
 
 ### 1.1.1 · If the game closes at startup
 
@@ -273,7 +326,7 @@ On a fresh installation, choose the intact `GameData.zip` in the Android documen
 
 ### Updating an existing installation
 
-When building with precompiled JNI libraries, include `libstartup_probe.so` from `android/native/startup_probe.c` (link against `android` and `vulkan`) and set `SDL3_SRC` to the version of the packaged SDL library. For in-place updates of the legacy Turnip package, use `-PsrwTurnipUpgrade=true` and the original signing key. Keep the default application ID for standard installations.
+When building with precompiled JNI libraries, include `libcpu_caps.so` from `android/native/cpu_caps.c` and `libstartup_probe.so` from `android/native/startup_probe.c` (link the startup probe against `android` and `vulkan`). Set `SDL3_SRC` to the version of the packaged SDL library. For in-place updates of the legacy Turnip package, use `-PsrwTurnipUpgrade=true` and the original signing key. Keep the default application ID for standard installations. Automatic update checks target the Turnip package only. Independent builds should configure their own update URL and public key in `ReleaseFeed.java` and the issue tracker in `Feedback.java` before distribution. See [launcher updates](docs/android-launcher-updates.md).
 
 Keep the package name and signing key unchanged for in-place updates. The build checks the SDL release string when available to catch mismatches between Java and native code before launch.
 
@@ -304,7 +357,7 @@ Replace `<applicationId>` with the installed package name (for example, `dev.wie
     └── (your local BYOG .zpsarc / .cpk / data files)
 ```
 
-This layout matches the tested Android runtime. Keep the generated image beside `app0/` when the guest opens `guest_image.bin` relative to the base directory. Existing installations using a different runtime may have a different layout. Leave working data and saves in place during an APK update.
+The optional second game directory is `/sdcard/Android/media/<applicationId>/MoonDwellers/`. Keep `render_scale.txt` beside the active `app0/`. Saves remain in the default directory. Keep the generated image beside `app0/` when the guest opens `guest_image.bin` relative to the base directory. Existing installations using a different runtime may have a different layout. Leave working data and saves in place during an APK update.
 
 ### Release, R8, & CI Notes
 - **GitHub CI** compiles and verifies an unsigned, **non-playable** Java/R8 shell against real SDL glue (`test_release_apk.py`). It never fetches, builds, or publishes BYOG data, translated guest code, or playable APKs.

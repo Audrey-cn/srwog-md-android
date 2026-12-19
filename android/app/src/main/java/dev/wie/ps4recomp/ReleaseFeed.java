@@ -14,7 +14,7 @@ final class ReleaseFeed {
     static final String CHANNEL = "https://github.com/TrombeCryB/srwog-md-android/releases/latest/download/update.json";
     private static final String KEY = "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAySdVaSGgzd6NemM4RoZw94iLgwiesi8KdFM/lp/eI/5Hs09vP+VipUJEIN9XXH5qQ25HYNlFR7gvIRqvKVnpoJ8aCvaWXrmlWXfz76ZONvlWWd0lgb5pqHVidOY6ty6adqrDKJaTm3L+HWtWMyGuQj2e0omiGv+h4/SWDIVfPLuxGVhvKtqJwo0xb96dunRdFbWMSJfJNnLuWQPvvnVR6IbKb/zPrNNCEsiLbI2z7BY+wJTfSFYxkBKta3mwCfUEdDAAq+WDq6q9DroDGFGp7nRU/6cphiP1uPLlfHMsOb4FeZIBoAKlznmh1cwtWZD6kvUyb/Shta8Uj0l4Ray3skfsiDxDQIwpShib7TUF8zB/cctiTb1eL/BzPKO4Ho8w5tLnYhvCLepY12DCYxJ6yfWKA53UZIi7obc/0lZFLFlLkzWRd+YYXJQZRP+0T4mq5wTJ03EeyQYtVNxxSlPhbN+7qYjL7lr8qVMoO5aVedZLPXwLZyD90BvWHETCCq/RAgMBAAE=";
     static final int LIMIT = 32768;
-    final String raw, name, notes, url, hash, compatible, system;
+    final String raw, name, notes, url, mirror, hash, compatible, system;
     final int code, revision, min, max, radius, gap;
     final long size;
     final NativeBundle bundle;
@@ -47,6 +47,7 @@ final class ReleaseFeed {
         size = value(json, "bytes", 1, 256 * 1024 * 1024);
         hash = json.getString("sha256");
         url = json.getString("url");
+        mirror = UpdateTransfer.mirror(json.optString("mirror", ""));
         if (!hash.matches("[0-9a-f]{64}") || (!url.isEmpty() && (!url.startsWith("https://") ||
                 new URL(url).getHost().isEmpty())) || name.length() > 50 || notes.length() > 800)
             throw new IOException();
@@ -66,6 +67,10 @@ final class ReleaseFeed {
     }
 
     static HttpsURLConnection open(String url, int timeout) throws Exception {
+        return open(url, timeout, 0);
+    }
+
+    static HttpsURLConnection open(String url, int timeout, long offset) throws Exception {
         URL target = new URL(url);
         for (int i = 0; i < 6; i++) {
             if (!"https".equals(target.getProtocol()) || target.getUserInfo() != null) throw new IOException();
@@ -75,9 +80,16 @@ final class ReleaseFeed {
             c.setInstanceFollowRedirects(false);
             c.setUseCaches(false);
             c.setRequestProperty("Accept-Encoding", "identity");
+            if (offset > 0) c.setRequestProperty("Range", "bytes=" + offset + "-");
             try {
                 int status = c.getResponseCode();
-                if (status == 200) return c;
+                if (status == 200 || (status == 206 && offset > 0)) return c;
+                if (status == 416 && offset > 0) {
+                    c.disconnect();
+                    offset = 0;
+                    target = new URL(url);
+                    continue;
+                }
                 String location = c.getHeaderField("Location");
                 if (status == 404) throw new FileNotFoundException();
                 if (status < 300 || status > 399 || location == null) throw new IOException();

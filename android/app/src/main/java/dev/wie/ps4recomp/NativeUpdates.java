@@ -13,7 +13,7 @@ final class NativeUpdates {
     private final SharedPreferences prefs;
     private final File root;
     private static final String LIVE = "hotLive", PREVIOUS = "hotPrevious", MAX = "hotMax";
-    private static final int BASELINE = 1;
+    private static final int BASELINE = 6;
 
     NativeUpdates(Context context) {
         app = context.getApplicationContext();
@@ -36,10 +36,15 @@ final class NativeUpdates {
 
     boolean active() { return read(LIVE) != null; }
 
+    boolean supportsFrameLimit() {
+        ReleaseFeed live = read(LIVE);
+        return live != null && live.bundle.frameLimit;
+    }
+
     String status() {
         ReleaseFeed f = read(LIVE);
         int failed = prefs.getInt("hotFailed", 0);
-        return "运行库与驱动  " + (f == null ? "内置" : "第 " + f.bundle.revision + " 版")
+        return "运行环境  " + (f == null ? "内置第 " + BASELINE + " 版" : "第 " + f.bundle.revision + " 版")
                 + (prefs.getBoolean("hotTrial", false) ? " · 待验证" : "")
                 + (failed > 0 ? " · 已回退第 " + failed + " 版" : "");
     }

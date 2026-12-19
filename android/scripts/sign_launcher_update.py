@@ -19,6 +19,9 @@ def main():
     p.add_argument('--revision', type=int, required=True)
     p.add_argument('--notes', required=True)
     p.add_argument('--url', default='', help='Optional HTTPS APK URL. Omit for local-only installation.')
+    p.add_argument('--mirror', default='', help='Optional HTTPS fallback for the same APK')
+    p.add_argument('--frame-limit-v1', action='store_true', help='Only for snapshots implementing PS4RT_PRESENT_LIMIT')
+    p.add_argument('--bundle-mirror', default='', help='Optional HTTPS fallback for the same snapshot')
     p.add_argument('--safe-models', default='')
     p.add_argument('--system-models', default='')
     p.add_argument('--radius', type=int, default=28)
@@ -30,6 +33,10 @@ def main():
     p.add_argument('--bundle-url', default='')
     p.add_argument('--native-dir', type=Path, help='Complete replacement snapshot for the same APK contract')
     args = p.parse_args()
+    for fallback, primary in ((args.mirror,args.url),(args.bundle_mirror,args.bundle_url)):
+        target = urlparse(fallback)
+        if fallback and (not primary or target.scheme != 'https' or not target.hostname or target.username is not None):
+            p.error('Each mirror needs a primary URL and an HTTPS address without credentials')
     if bool(args.bundle) != bool(args.bundle_revision) or ((args.bundle_url or args.native_dir) and not args.bundle):
         p.error('Supply --bundle and --bundle-revision together')
     if args.out.resolve() in (args.key.resolve(), args.apk.resolve()):
@@ -75,6 +82,14 @@ def main():
         payload['native'] = dict(baseCode=int(code), abi='arm64-v8a', revision=args.bundle_revision,
                                  url=args.bundle_url, bytes=len(blob), sha256=hashlib.sha256(blob).hexdigest(),
                                  files=files)
+    if args.frame_limit_v1:
+        if not args.bundle:
+            p.error('Frame limiting requires a compatible snapshot')
+        payload['native']['frameLimitV1'] = True
+    if args.mirror:
+        payload['mirror'] = args.mirror
+    if args.bundle_mirror:
+        payload['native']['mirror'] = args.bundle_mirror
     data = json.dumps(payload, ensure_ascii=False, separators=(',',':')).encode()
     sig = subprocess.check_output(['openssl','dgst','-sha256','-sign',args.key],input=data)
     envelope = json.dumps(dict(payload=base64.b64encode(data).decode(),

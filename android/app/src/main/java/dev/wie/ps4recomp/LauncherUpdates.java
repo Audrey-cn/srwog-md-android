@@ -10,7 +10,7 @@ import android.provider.Settings;
 import android.widget.*;
 import java.io.*;
 import java.util.concurrent.*;
-import javax.net.ssl.HttpsURLConnection;
+
 
 final class LauncherUpdates {
     private static final int NATIVE = 456, JSON = 452, APK = 453, PERMISSION = 454, INSTALL = 455;
@@ -29,8 +29,9 @@ final class LauncherUpdates {
     void close() { closed = true; epoch++; network.shutdown(); ui.removeCallbacksAndMessages(null); }
     private boolean current(int token) { return !closed && token == epoch && !a.isFinishing(); }
 
-    void start(boolean manual, boolean updateMenu) {
+    void start(boolean manual, boolean updateMenu, boolean runtimeMenu) {
         if (!StartupSession.running) { store.prepare(); modules.prepare(); }
+        if (runtimeMenu) { runtime(); return; }
         if (updateMenu) { panel(""); return; }
         if (UpdateProvider.apk(a).lastModified() < System.currentTimeMillis() - 86400000)
             UpdateProvider.apk(a).delete();
@@ -47,7 +48,46 @@ final class LauncherUpdates {
         a.label(heading, 23, Color.WHITE);
     }
 
-    void panel(String message) {
+    // On the first normal launch of an upgrade, show the environment next
+    // to Play. Subsequent launches keep the direct path into the game.
+    private void normalStart() {
+        if (store.prefs.getInt("welcomeCode", 0) == store.code || StartupSession.running) {
+            a.begin();
+            return;
+        }
+        store.prefs.edit().putInt("welcomeCode", store.code).apply();
+        if (!GameArchive.ready(GameLocation.current(a)) || store.prefs.getInt("failures", 0) > 0) {
+            a.begin();
+            return;
+        }
+        title("游戏数据已就绪");
+        a.label(modules.status(), 16, 0xff81e4f4);
+        a.label("可直接启动游戏。遇到闪退时，请检查运行环境更新。", 14, 0xffd8eeff);
+        a.button(a.row(), "启动游戏", true, v -> a.begin());
+        runtimeEntry(false);
+        a.tools.buttons();
+        a.button(a.row(), "更新与反馈", false, v -> panel(""));
+    }
+
+    void runtimeEntry(boolean primary) {
+        ReleaseFeed cached = store.get("latest");
+        boolean ready = modules.available(cached);
+        String text = ready ? "下载运行环境 · 第 " + cached.bundle.revision + " 版" : "下载运行环境";
+        a.button(a.row(), text, primary || ready, v -> {
+            if (a.canUpdate()) runtime();
+        });
+    }
+
+    private void runtime() {
+        if (StartupSession.running) { panel("请先存档并退出游戏，再更新运行环境"); return; }
+        ReleaseFeed cached = store.get("latest");
+        if (modules.available(cached)) offerNative(cached);
+        else check(true, null, true);
+    }
+
+    void panel(String message) { panel(message, false); }
+
+    private void panel(String message, boolean readyToPlay) {
         epoch++;
         title("更新与反馈");
         ReleaseFeed active = store.active();
@@ -56,14 +96,14 @@ final class LauncherUpdates {
                 + (bad > 0 ? "  ·  第 " + bad + " 版启动失败，已回退" : ""), 15, 0xffd8eeff);
         a.label(modules.status(), 14, 0xff81e4f4);
         if (!message.isEmpty()) a.label(message, 15, 0xffffcf81);
+        if (readyToPlay) a.button(a.row(), "返回启动页", true, v -> a.begin());
+        else if (!StartupSession.running) runtimeEntry(true);
         LinearLayout line = a.row();
-        a.button(line, "检查更新", true, v -> check(true, null));
-        a.button(line, "导入更新清单", false, v -> pick(JSON));
+        a.button(line, "检查更新", false, v -> check(true, null));
+        a.button(line, "离线导入清单", false, v -> pick(JSON));
         ReleaseFeed cached = store.get("latest");
         if (cached != null && cached.code > store.code)
             a.button(a.row(), "查看新版 " + cached.name, true, v -> offer(cached));
-        if (modules.available(cached))
-            a.button(a.row(), "查看运行库与驱动更新", true, v -> offerNative(cached));
         if (modules.active() && !StartupSession.running)
             a.button(a.row(), "恢复内置运行库与驱动", false, v ->
                     new android.app.AlertDialog.Builder(a).setTitle("恢复内置版本？")
@@ -72,6 +112,7 @@ final class LauncherUpdates {
                         modules.restoreBundled();
                         panel("已选择内置版本");
                     }).show());
+        a.tools.buttons();
         boolean auto = store.prefs.getBoolean("automatic", true);
         line = a.row();
         a.button(line, "自动检查  " + (auto ? "开" : "关"), false, v -> {
@@ -79,7 +120,7 @@ final class LauncherUpdates {
             panel("");
         });
         a.button(line, "反馈问题", false, v -> a.feedback());
-        a.button(a.row(), "返回启动页", false, v -> a.begin());
+        if (!readyToPlay) a.button(a.row(), "返回启动页", false, v -> a.begin());
         a.label("热更新在下次启动生效，保留游戏数据和存档", 13, 0xff8fadc3);
     }
 
@@ -108,9 +149,18 @@ final class LauncherUpdates {
         }
     }
 
-    private void check(boolean manual, Uri uri) {
+    private void check(boolean manual, Uri uri) { check(manual, uri, false); }
+
+    private void check(boolean manual, Uri uri, boolean runtimeOnly) {
         int token = ++epoch;
-        title(uri == null ? "正在检查更新…" : "正在验证清单…");
+        title(runtimeOnly ? "正在检查运行环境…" : uri == null ? "正在检查更新…" : "正在验证清单…");
+        if (runtimeOnly) {
+            a.label(modules.status(), 16, 0xff81e4f4);
+            a.button(a.row(), "离线导入清单", false, v -> {
+                panel("请选择 update.json，再选择对应的 ZIP 文件");
+                pick(JSON);
+            });
+        }
         if (!manual) store.prefs.edit().putLong("lastAttempt", System.currentTimeMillis()).apply();
         a.button(a.row(), manual ? "取消" : "跳过检查", false, v -> {
             if (manual) panel(""); else { epoch++; a.begin(); }
@@ -150,7 +200,9 @@ final class LauncherUpdates {
                 }
                 if (f != null) try { store.accept(f); }
                 catch (Exception invalid) { decide(manual, "版本过旧或清单冲突，未应用"); return; }
-                decide(manual, reason);
+                if (runtimeOnly && f != null && f.code <= store.code && !modules.available(f)) {
+                    panel("当前没有可用的新运行环境，无需重复下载", true);
+                } else decide(manual, reason);
             });
         });
     }
@@ -162,22 +214,25 @@ final class LauncherUpdates {
             offer(f);
         else if (modules.available(f) && (manual || f.bundle.revision != store.prefs.getInt("hotLater", 0)))
             offerNative(f);
-        else if (!manual) a.begin();
+        else if (!manual) normalStart();
         else if (f != null && f.revision == store.prefs.getInt("rolledBack", 0)) panel("试用此配置时启动失败，已保留回退版本");
         else panel(f != null && f.applies(store.code) ? "已检查更新，当前配置将在下次进入游戏时使用" :
                 "此清单没有适用的更新");
     }
 
-    private void offerNative(ReleaseFeed feed) {
+    private void offerNative(ReleaseFeed feed) { offerNative(feed, ""); }
+
+    private void offerNative(ReleaseFeed feed, String warning) {
         NativeBundle bundle = feed.bundle;
-        title("运行库与驱动更新 · 第 " + bundle.revision + " 版");
+        title("下载运行环境 · 第 " + bundle.revision + " 版");
+        if (!warning.isEmpty()) a.label(warning, 14, 0xffffcf81);
         a.label(feed.notes, 15, 0xffd8eeff);
         a.label(String.format(java.util.Locale.ROOT, "%.1f MB  ·  免安装，下次启动生效，启动失败自动回退",
                 bundle.size / 1e6), 14, 0xff81e4f4);
         if (StartupSession.running) a.label("请先存档并退出游戏", 15, 0xffffcf81);
         else {
             LinearLayout line = a.row();
-            if (!bundle.url.isEmpty()) a.button(line, "下载热更新", true, v -> downloadNative(feed, null));
+            if (!bundle.url.isEmpty()) a.button(line, "下载运行环境", true, v -> downloadNative(feed, null));
             a.button(line, "选择本地更新包", false, v -> pick(NATIVE));
         }
         a.button(a.row(), "稍后更新", false, v -> {
@@ -190,34 +245,40 @@ final class LauncherUpdates {
         if (StartupSession.running || !modules.available(feed)) { panel("请退出游戏并重新检查"); return; }
         NativeBundle bundle = feed.bundle;
         int token = ++epoch;
-        title("正在校验运行库与驱动");
+        title(uri == null ? "正在下载运行环境" : "正在校验本地运行环境");
         TextView progress = a.label("0%", 18, 0xff81e4f4);
-        a.button(a.row(), "取消", false, v -> panel("已取消，保留原版本"));
+        a.button(a.row(), "取消", false, v -> panel("已取消，保留原版本。再次下载将尝试续传"));
         network.execute(() -> {
-            HttpsURLConnection c = null;
+            File verified = null;
             try {
-                if (uri == null) c = ReleaseFeed.open(bundle.url, 15000);
+                ReleaseFeed.Progress notify = percent -> {
+                    if (epoch != token) throw new CancellationException();
+                    ui.post(() -> { if (current(token)) progress.setText(percent == 100 ?
+                            "正在验证文件…" : percent + "%"); });
+                };
+                if (uri == null) verified = UpdateTransfer.download(a.getCacheDir(), bundle.url, bundle.mirror,
+                        bundle.size, bundle.hash, notify, (url,offset) -> ReleaseFeed.open(url,15000,offset));
                 File staged;
-                try (InputStream input = c == null ? a.getContentResolver().openInputStream(uri) : c.getInputStream()) {
-                    staged = modules.stage(feed, input, percent -> {
+                try (InputStream input = uri == null ? new FileInputStream(verified) : a.getContentResolver().openInputStream(uri)) {
+                    staged = modules.stage(feed, input, uri == null ? n -> {
                         if (epoch != token) throw new CancellationException();
-                        ui.post(() -> { if (current(token)) progress.setText(percent == 100 ?
-                                "正在验证文件…" : percent + "%"); });
-                    });
+                    } : notify);
                 }
                 ui.post(() -> {
                     if (!current(token)) { NativeUpdates.discard(staged); return; }
                     try {
                         modules.activate(feed, staged);
-                        panel("热更新已就绪，点「返回启动页」进入游戏");
+                        panel("运行环境已就绪，下次启动生效", true);
                     } catch (IOException failure) {
                         NativeUpdates.discard(staged);
                         panel("热更新未启用，请检查存储空间并重新检查更新");
                     }
                 });
             } catch (Exception failure) {
-                ui.post(() -> { if (current(token)) panel("下载或校验失败，保留原版本。可重试或选择本地更新包"); });
-            } finally { if (c != null) c.disconnect(); }
+                ui.post(() -> {
+                    if (current(token)) offerNative(feed, "下载或校验失败，已保留原版本。再次下载将尝试续传，也可选择本地 ZIP。");
+                });
+            } finally { if (verified != null) verified.delete(); }
         });
     }
 
@@ -246,18 +307,22 @@ final class LauncherUpdates {
         TextView progress = a.label("0%", 18, 0xff81e4f4);
         a.button(a.row(), "取消", false, v -> { epoch++; offer(feed); });
         network.execute(() -> {
-            HttpsURLConnection c = null;
             File part = null;
             try {
-                part = File.createTempFile("launcher-", ".apk", a.getCacheDir());
-                if (uri == null) c = ReleaseFeed.open(feed.url, 15000);
-                try (InputStream in = c == null ? a.getContentResolver().openInputStream(uri) : c.getInputStream();
-                     FileOutputStream out = new FileOutputStream(part)) {
-                    feed.copyVerified(in, out, p -> {
-                        if (epoch != token) throw new CancellationException();
-                        ui.post(() -> { if (current(token)) progress.setText(p + "%"); });
-                    });
-                    out.getFD().sync();
+                ReleaseFeed.Progress notify = p -> {
+                    if (epoch != token) throw new CancellationException();
+                    ui.post(() -> { if (current(token)) progress.setText(p + "%"); });
+                };
+                if (uri == null) {
+                    part = UpdateTransfer.download(a.getCacheDir(), feed.url, feed.mirror, feed.size, feed.hash,
+                            notify, (url,offset) -> ReleaseFeed.open(url,15000,offset));
+                } else {
+                    part = File.createTempFile("launcher-", ".apk", a.getCacheDir());
+                    try (InputStream in = a.getContentResolver().openInputStream(uri);
+                         FileOutputStream out = new FileOutputStream(part)) {
+                        feed.copyVerified(in, out, notify);
+                        out.getFD().sync();
+                    }
                 }
                 checkApk(part, feed);
                 File file = part;
@@ -269,7 +334,7 @@ final class LauncherUpdates {
             } catch (Exception ex) {
                 if (part != null) part.delete();
                 ui.post(() -> { if (current(token)) panel("下载或安装包校验失败，未安装。可重试或选择本地 APK"); });
-            } finally { if (c != null) c.disconnect(); }
+            }
         });
     }
 

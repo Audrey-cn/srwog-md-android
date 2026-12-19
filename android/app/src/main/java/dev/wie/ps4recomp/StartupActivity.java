@@ -16,15 +16,18 @@ import java.util.concurrent.ExecutorService;
 /** Launcher and independent recovery UI. No SDL or renderer initialization until launch(). */
 public final class StartupActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    final ExecutorService worker = Executors.newSingleThreadExecutor();
     private StartupSession session;
     private StartupPolicy gpu;
     private boolean bound, busy, manual, foreground;
     private String issue = "";
     LinearLayout column;
-    private LauncherUpdates updates;
+    LauncherUpdates updates;
+    PlayerTools tools;
+    private static final String SETTINGS = "dev.wie.ps4recomp.SETTINGS";
     private TextView status;
     private StartupPolicy.Plan deferred;
+    private static final String RUNTIME = "dev.wie.ps4recomp.RUNTIME";
     private static final String UPDATES = "dev.wie.ps4recomp.UPDATES";
     private static final String DIAGNOSTICS = "dev.wie.ps4recomp.DIAGNOSTICS";
     private final Messenger response = new Messenger(new Handler(Looper.getMainLooper(), message -> {
@@ -57,7 +60,7 @@ public final class StartupActivity extends Activity {
         String[] fields = pair.split(" ");
         archiveHash = fields[0];
         archiveSize = Long.parseLong(fields[1]);
-        gameRoot = getExternalFilesDir(null);
+        gameRoot = GameLocation.current(this);
         if (gameRoot == null) { showImport("无法访问应用存储，请检查设备空间后重试"); return; }
         if (needsData()) {
             busy = true;
@@ -78,6 +81,8 @@ public final class StartupActivity extends Activity {
         column.removeAllViews();
         label("月之民   /   首次安装", 14, 0xff81e4f4);
         label("导入游戏数据", 26, Color.WHITE).setTypeface(Typeface.DEFAULT_BOLD);
+        updates.runtimeEntry(false);
+        tools.buttons();
         label("解压外层安装包，选择其中的 GameData.zip。\n请保留数据包原样，无需再次解压。", 16, 0xffd8eeff);
         label("请预留 8 GB 可用空间  ·  导入期间请保持此页面打开", 13, 0xffaccade);
         if (!error.isEmpty()) label(error, 15, 0xffffcf81);
@@ -88,12 +93,13 @@ public final class StartupActivity extends Activity {
             try { startActivityForResult(select, REQUEST_DATA); }
             catch (ActivityNotFoundException e) { showImport("未找到系统文件选择器"); }
         });
-        label("已安装完整数据的设备会自动跳过此步骤", 13, 0xff8fadc3);
+        tools.locationButton();
         actions();
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (tools != null) tools.result(requestCode, resultCode, data);
         if (updates != null) updates.result(requestCode, resultCode, data);
         if (requestCode != REQUEST_DATA || resultCode != RESULT_OK || data == null ||
                 data.getData() == null || busy || !needsData()) return;
@@ -145,13 +151,26 @@ public final class StartupActivity extends Activity {
         super.onCreate(saved);
         session = new StartupSession(this);
         boolean updateMenu = UPDATES.equals(getIntent().getAction());
-        manual = updateMenu || DIAGNOSTICS.equals(getIntent().getAction());
+        boolean runtimeMenu = RUNTIME.equals(getIntent().getAction());
+        boolean settings = SETTINGS.equals(getIntent().getAction());
+        manual = settings || runtimeMenu || updateMenu || DIAGNOSTICS.equals(getIntent().getAction());
         if (StartupSession.running && !manual) { enterGame(); return; }
         session.reconcile();
         try {
             android.content.pm.ShortcutManager shortcuts = getSystemService(android.content.pm.ShortcutManager.class);
-            if (shortcuts != null && shortcuts.getDynamicShortcuts().size() < 2) {
+            int capacity = shortcuts == null ? 0 : Math.min(4, shortcuts.getMaxShortcutCountPerActivity());
+            if (capacity > 0 && shortcuts.getDynamicShortcuts().size() < capacity) {
                 shortcuts.setDynamicShortcuts(java.util.Arrays.asList(
+                    new android.content.pm.ShortcutInfo.Builder(this, "runtime")
+                        .setShortLabel("下载运行环境")
+                        .setIcon(android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.stat_sys_download))
+                        .setIntent(new Intent(this, StartupActivity.class).setAction(RUNTIME))
+                        .build(),
+                    new android.content.pm.ShortcutInfo.Builder(this, "settings")
+                        .setShortLabel("画质与存档")
+                        .setIcon(android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_preferences))
+                        .setIntent(new Intent(this, StartupActivity.class).setAction(SETTINGS))
+                        .build(),
                     new android.content.pm.ShortcutInfo.Builder(this, "updates")
                         .setShortLabel("更新与反馈")
                         .setIcon(android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_popup_sync))
@@ -161,7 +180,7 @@ public final class StartupActivity extends Activity {
                         .setShortLabel("图形与启动")
                         .setIcon(android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_manage))
                         .setIntent(new Intent(this, StartupActivity.class).setAction(DIAGNOSTICS))
-                        .build()));
+                        .build()).subList(0,capacity));
             }
         } catch (RuntimeException ignored) { /* Some launchers lack shortcuts. */ }
         ScrollView scroll = new ScrollView(this);
@@ -174,7 +193,10 @@ public final class StartupActivity extends Activity {
         scroll.addView(column);
         setContentView(scroll);
         updates = new LauncherUpdates(this);
-        updates.start(manual, updateMenu);
+        tools = new PlayerTools(this, session.prefs);
+        if (PlayerTools.busy()) { label("正在处理存档，请稍后重新打开", 16, Color.WHITE); return; }
+        if (settings) tools.home("");
+        else updates.start(manual, updateMenu, runtimeMenu);
     }
 
     @Override protected void onResume() {
@@ -222,10 +244,15 @@ public final class StartupActivity extends Activity {
     }
 
     private void launch(StartupPolicy.Plan plan) {
-        if (busy || StartupSession.running || gpu == null || !gpu.supports(plan.driver)) return;
+        if (PlayerTools.busy() || busy || StartupSession.running || gpu == null || !gpu.supports(plan.driver)) return;
         if (!foreground) { deferred = plan; return; }
         busy = true;
         try {
+            if (archiveHash != null && !GameArchive.ready(GameLocation.current(this))) {
+                busy = false;
+                begin();
+                return;
+            }
             session.prepare(plan);
             enterGame();
         } catch (Exception e) {
@@ -244,6 +271,8 @@ public final class StartupActivity extends Activity {
         column.removeAllViews();
         label("图形与启动", 23, 0xfff0f7ff).setTypeface(Typeface.DEFAULT_BOLD);
         label(message, 15, 0xffffcf81);
+        if (!StartupSession.running) updates.runtimeEntry(true);
+        tools.buttons();
         if (gpu != null) label(gpu.details, 13, 0xffaccade);
         label(CpuRuntime.details(this), 12, 0xffaccade);
         if (session.failures() > 0)
@@ -271,6 +300,10 @@ public final class StartupActivity extends Activity {
         actions();
         status = label("存档和游戏数据不会被清理", 13, 0xff8fadc3);
     }
+
+    void returnToLauncher() { manual = true; begin(); }
+
+    boolean canUpdate() { return !PlayerTools.busy() && !busy && !bound && !StartupSession.running; }
 
     private void actions() {
         LinearLayout actions = row();
@@ -379,7 +412,7 @@ public final class StartupActivity extends Activity {
     @Override protected void onDestroy() {
         stopProbe();
         if (updates != null) updates.close();
-        worker.shutdownNow();
+        worker.shutdown();
         super.onDestroy();
     }
 }

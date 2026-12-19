@@ -12,7 +12,8 @@ final class NativeBundle {
     static final String MAIN = "libmain.so", COMPAT = "libmain_compat.so", DRIVER = "libvulkan_freedreno.so";
     static final List<String> NAMES = Arrays.asList(MAIN, COMPAT, DRIVER);
     final int revision, size;
-    final String url, hash;
+    final boolean frameLimit;
+    final String url, mirror, hash;
     final Map<String, Integer> lengths = new HashMap<>();
     final Map<String, String> digests = new HashMap<>();
 
@@ -25,10 +26,12 @@ final class NativeBundle {
     NativeBundle(JSONObject data, int code) throws Exception {
         if (data.getInt("baseCode") != code || !"arm64-v8a".equals(data.getString("abi")))
             throw new IOException("Native ABI");
+        frameLimit = Boolean.TRUE.equals(data.opt("frameLimitV1"));
         revision = ReleaseFeed.value(data, "revision", 1, Integer.MAX_VALUE);
         size = ReleaseFeed.value(data, "bytes", 1, 256 << 20);
         hash = digest(data);
         url = data.getString("url");
+        mirror = UpdateTransfer.mirror(data.optString("mirror", ""));
         if (!url.isEmpty()) {
             URL address = new URL(url);
             if (!"https".equals(address.getProtocol()) || address.getHost().isEmpty()

@@ -282,6 +282,7 @@ public class MainActivity extends SDLActivity {
     };
 
     private StartupSession startup;
+    private FrameMeter meter;
     private final java.util.concurrent.CountDownLatch closeStartup =
             new java.util.concurrent.CountDownLatch(1);
 
@@ -303,7 +304,7 @@ public class MainActivity extends SDLActivity {
                     android.R.style.Theme_Material_Dialog_Alert)
                     .setTitle("图形初始化未完成")
                     .setMessage("已停止本次启动，游戏数据和存档保留。请发送报告以便排查。\n\n"
-                            + explanation + "\n\n关闭后请重新打开游戏，或长按图标选择「更新与反馈」。")
+                            + explanation + "\n\n关闭后长按游戏图标，选择「下载运行环境」检查兼容修复。")
                     .setCancelable(false)
                     .setPositiveButton("反馈问题", null)
                     .setNegativeButton("关闭游戏", (d, which) -> closeStartup.countDown())
@@ -435,6 +436,7 @@ public class MainActivity extends SDLActivity {
     @Override
     public void onPause() {
         startup.foreground(false);
+        if (meter != null) meter.stop();
         if (controller != null) controller.clear();
         cancelTacticalInput();
         // A pending back press and auto-skip input belong to this foreground session.
@@ -448,6 +450,7 @@ public class MainActivity extends SDLActivity {
     public void onResume() {
         super.onResume();
         startup.foreground(true);
+        if (meter != null) meter.start();
         if (overlayRoot == null) return;
         mainHandler.removeCallbacks(scenePollTask);
         mainHandler.post(scenePollTask);
@@ -461,6 +464,7 @@ public class MainActivity extends SDLActivity {
     @Override
     public void onDestroy() {
         closeStartup.countDown();
+        if (meter != null) meter.stop();
         if (controller != null) controller.close();
         cancelTacticalInput();
         mainHandler.removeCallbacksAndMessages(null);
@@ -711,6 +715,8 @@ public class MainActivity extends SDLActivity {
         skipBadgeLp.topMargin = dp(2);
         overlayRoot.addView(autoSkipBadgeView, skipBadgeLp);
 
+        if (startup.prefs.getBoolean("showFps", false))
+            meter = new FrameMeter(overlayRoot, mainHandler, startup.prefs);
         buildWorkshopBar();
 
         // The wheel stays above all other touch targets.
@@ -2362,8 +2368,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     public String[] getArguments() {
-        // getExternalFilesDir(null) == /sdcard/Android/data/dev.wie.ps4recomp/files
-        java.io.File ext = getExternalFilesDir(null);
+        java.io.File ext = GameLocation.current(this);
         String base = (ext != null) ? ext.getAbsolutePath() : getFilesDir().getAbsolutePath();
         return new String[]{
                 "--base-dir", base

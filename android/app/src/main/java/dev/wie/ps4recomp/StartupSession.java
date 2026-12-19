@@ -82,7 +82,7 @@ final class StartupSession {
     private int samples;
     private void monitor() {
         if (!prefs.getBoolean("pending", false) || sample()) return;
-        File base = app.getExternalFilesDir(null);
+        File base = GameLocation.current(app);
         if (base != null && new File(base, "shader-cache.log").lastModified() >= prefs.getLong("time", 0)) {
             stage("渲染器就绪，等待稳定显示");
             if (++samples % 10 == 0 && samples <= 60 && !value("actual").isEmpty()) {
@@ -177,6 +177,10 @@ final class StartupSession {
 
     void prepare(StartupPolicy.Plan plan) throws Exception {
         if (running) throw new IllegalStateException();
+        File storage = app.getExternalFilesDir(null);
+        if (storage == null || GameLocation.current(app) == null) throw new IOException("Storage unavailable");
+        SaveArchive.recover(storage);
+        env("PS4_SAVEDATA_DIR", new File(storage,"saves").getAbsolutePath());
         if (watchdog.exists() && !watchdog.delete()) throw new IOException();
         env("PS4_USE_TURNIP", StartupPolicy.TURNIP.equals(plan.driver) ? "1" : "0");
         // Never pass a Turnip cache to an alternate system driver (or vice versa).
@@ -184,6 +188,15 @@ final class StartupSession {
             File clean = new File(app.getFilesDir(), plan.safe ? "compat_gpu" : "system_gpu");
             if (!clean.isDirectory() && !clean.mkdir()) throw new IOException();
             env("PS4RT_GPU_USER_DIR", clean.getAbsolutePath() + "/");
+        }
+        // Only snapshots advertising the presentation-only contract may consume this.
+        if (new NativeUpdates(app).supportsFrameLimit()) {
+            int fps = prefs.getInt("presentLimit", 0);
+            if (fps == 30 || fps == 45 || fps == 60) env("PS4RT_PRESENT_LIMIT", Integer.toString(fps));
+        }
+        if (!plan.safe) {
+            if (!value("warmupOption").isEmpty()) env("PS4RT_SHADER_WARMUP", value("warmupOption"));
+            if (!value("asyncOption").isEmpty()) env("PS4RT_ASYNC_PRESENT", value("asyncOption"));
         }
         if (plan.safe) {
             env("PS4RT_COMPAT", "1");
@@ -194,7 +207,7 @@ final class StartupSession {
             env("PS4RT_FULL_BARRIERS", "1");
             env("PS4RT_VSYNC", "1");
         }
-        if (!prefs.edit().putBoolean("pending", true).putBoolean("foreground", true)
+        if (!prefs.edit().remove("frameWindow").putBoolean("pending", true).putBoolean("foreground", true)
                 .putString("requested", plan.driver).remove("selfExitAt").remove("crashAt").remove("vkStartup").remove("actual").remove("evidence").putBoolean("tryingSafe", plan.safe)
                 .putInt("pid", android.os.Process.myPid()).putLong("time", System.currentTimeMillis())
                 .putString("stage", "加载运行库").commit()) throw new IOException();
@@ -271,6 +284,7 @@ final class StartupSession {
                 + "\n请求驱动  " + value("requested") + " · 实际驱动  " + value("actual")
                 + (value("vkStartup").isEmpty() ? "" : "\n运行库检测\n" + value("vkStartup"))
                 + "\n兼容模式  " + prefs.getBoolean("tryingSafe", false)
+                + (value("frameWindow").isEmpty() ? "" : "\n最近渲染采样  " + value("frameWindow"))
                 + "\n已验证驱动  " + value("stable") + " " + value("evidence") + "\n连续失败  " + failures()
                 + "\n最近退出  " + value("exit") + "\n启动异常  " + value("failure") + "\n";
     }

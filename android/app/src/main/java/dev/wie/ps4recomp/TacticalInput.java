@@ -27,6 +27,8 @@ final class TacticalInput {
     private final Bitmap image = Bitmap.createBitmap(TouchTarget.W, TouchTarget.H, Bitmap.Config.ARGB_8888);
     private final FloatingStick stick;
     private final TapSequence taps;
+    private final TwoFinger gesture;
+    private boolean twoFingers;
     private static final int NO_ACTION = -1, OPEN_WHEEL = -2;
     private int pending = NO_ACTION;
     private final Runnable singleTimeout = this::commitSingle;
@@ -51,6 +53,7 @@ final class TacticalInput {
         this.ui = ui;
         this.pad = pad;
         float density = surface.getResources().getDisplayMetrics().density;
+        gesture = new TwoFinger(density);
         stick = new FloatingStick(density, sink);
         ReleaseFeed f = new UpdateStore(surface.getContext()).active();
         taps = f == null ? new TapSequence(density) : new TapSequence(density, f.radius, f.gap);
@@ -124,7 +127,7 @@ final class TacticalInput {
 
     private void forget() {
         endHold();
-        suppressContact = false;
+        twoFingers = suppressContact = false;
         ++generation;
         ui.removeCallbacks(singleTimeout);
         pending = NO_ACTION;
@@ -342,6 +345,20 @@ final class TacticalInput {
             if (action == MotionEvent.ACTION_UP) forget();
             return true;
         }
+        if (twoFingers) {
+            int key = 0;
+            if (event.getPointerCount() == 2) {
+                key = gesture.move(event.getX(0), event.getY(0), event.getX(1), event.getY(1), event.getEventTime());
+                if (action == MotionEvent.ACTION_POINTER_UP && key == 0) key = gesture.end(event.getEventTime());
+            }
+            if (key != 0) press(key);
+            if (event.getPointerCount() != 2 || action == MotionEvent.ACTION_POINTER_UP) {
+                twoFingers = false;
+                suppressContact = true;
+                if (action == MotionEvent.ACTION_UP) forget();
+            }
+            return true;
+        }
         if (!forwarding && action == MotionEvent.ACTION_POINTER_DOWN) {
             taps.reset();
             boolean wasHolding = fastForward;
@@ -351,7 +368,16 @@ final class TacticalInput {
                 suppressContact = true;
                 return true;
             }
+            boolean canTap = !stick.dragged() && event.getEventTime() - down.getEventTime() < 350;
             stick.reset();
+            if (event.getPointerCount() == 2 && !inBattle.getAsBoolean()) {
+                stopKeys();
+                ++generation;
+                twoFingers = true;
+                gesture.begin(event.getX(0), event.getY(0), event.getX(1), event.getY(1),
+                        event.getEventTime(), canTap);
+                return true;
+            }
             forwardDown();
         }
         if (forwarding) {
