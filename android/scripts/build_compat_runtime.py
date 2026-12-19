@@ -162,6 +162,59 @@ def link_renderer_checks(image, extra, base, tools):
                 struct.pack_into('<I', image, pc, 0x80000000 | branch(target - pc))
 
 
+def align_ordered_accesses(words):
+    """Use natural alignment for the legacy lifter's ordered guest accesses."""
+    # Run after LDAPR -> LDAR. Leave byte accesses and the 540 naturally
+    # aligned, PC-relative releases of the split-lock word alone.
+    counts = {}
+    for load, opcode in ((False, 0x089ffc00), (True, 0x08dffc00)):
+        for log in (1, 2, 3):
+            ids = np.flatnonzero((words & 0xfffffc00) == opcode | (log << 30))
+            if not load and log == 2:
+                locks = ids[words[ids] == 0x889fffdf]  # stlr wzr, [x30]
+                if (len(locks) != 540 or not np.all(words[locks-1] == 0x911303de)
+                        or not np.all((words[locks-2] & 0x9f00001f) == 0x9000001e)):
+                    raise ValueError('Unexpected split-lock release')
+                ids = ids[words[ids] != 0x889fffdf]
+            counts[load, log] = len(ids)
+            scratch = (words[ids] >> 5) & 31
+            addr = (words[ids-1] >> 16) & 31
+            data = words[ids] & 31
+            mask = (1 << log) - 1
+            # Validate the complete guard and both paths before editing.
+            plain = words[ids - (4 if load else 3)]
+            expected = (log << 30) | 0x38206b80 | (addr << 16) | data
+            if load:
+                expected |= 0x400000
+                signed = words[ids-2] == 0x14000004
+                expected[signed] ^= 0xc00000
+                if log == 1:
+                    # LDRSH to a W or X register.
+                    expected[signed] |= plain[signed] & 0x400000
+            else:
+                signed = False
+            valid = (
+                (addr != scratch) & (scratch < 8) & (addr != 31) &
+                (words[ids-7] == (0x91000000 | (mask << 10) | (addr << 5) | scratch)) &
+                (words[ids-6] == (0xca000000 | (addr << 16) | (scratch << 5) | scratch)) &
+                (words[ids-5] == (0x36200080 | scratch)) &
+                (words[ids-(3 if load else 4)] == (0xd50339bf if load else 0xd5033bbf)) &
+                (plain == expected) &
+                (words[ids-2] == (0x14000003 + signed)) &
+                (words[ids-1] == (0x8b000380 | (addr << 16) | scratch)))
+            if not np.all(valid):
+                raise ValueError(f'Unexpected ordered access at guest word {ids[~valid][0]}')
+            # AND (not ANDS) and CBZ preserve guest flags. Keep all offsets
+            # fixed, including the fenced plain access and sign extension.
+            words[ids-7] = 0x92400000 | ((log-1) << 10) | (addr << 5) | scratch
+            words[ids-6] = 0xd503201f  # nop
+            words[ids-5] = 0xb4000080 | scratch  # cbz xScratch, .+16
+    if counts != {(False, 1): 6995, (False, 2): 66455, (False, 3): 84143,
+                  (True, 1): 13489, (True, 2): 92512, (True, 3): 188800}:
+        raise ValueError(counts)
+    print('Natural alignment guards:', sum(counts.values()))
+
+
 def build(source, output, tools):
     image = bytearray(source.read_bytes())
     if hashlib.sha256(image).hexdigest() != SOURCE:
@@ -192,6 +245,8 @@ def build(source, output, tools):
                     if word not in templates:
                         templates[word] = body(kind, word)
                     sites.append((s['sh_offset'] + i*4, s['sh_addr'] + i*4, word))
+            if name == '.recomp_guest':
+                align_ordered_accesses(words)
             del words
     if counts != {k:v[2] for k,v in OPS.items()}:
         raise ValueError(counts)
