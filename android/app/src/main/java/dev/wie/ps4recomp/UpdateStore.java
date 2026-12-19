@@ -51,8 +51,24 @@ final class UpdateStore {
     private void apply(ReleaseFeed feed) {
         SharedPreferences.Editor edit = prefs.edit();
         if (!prefs.getBoolean("trial", false)) edit.putString("previous", prefs.getString("live", ""));
+        // A newly signed, matching recovery policy may unlock one attempt.
+        // Never clear failures for an unrelated touch-only update or a replay.
+        if (prefs.getInt("failures", 0) > 0 && !prefs.getBoolean("pending", false)) {
+            String record = prefs.getString("probe", "");
+            try {
+                StartupPolicy gpu = new StartupPolicy(record, true);
+                if (recoveryChange(gpu, active(), feed, Build.MODEL))
+                    edit.remove("failures").remove("failed").remove("stable").remove("safe");
+            } catch (IllegalArgumentException ignored) {}
+        }
         edit.putString("live", feed.raw).putInt("applied", feed.revision)
                 .putBoolean("trial", true).remove("rolledBack").commit();
+    }
+
+    static boolean recoveryChange(StartupPolicy gpu, ReleaseFeed previous, ReleaseFeed feed, String model) {
+        return gpu.canRetryPolicy(previous != null && ReleaseFeed.matches(previous.compatible, model),
+                previous != null && ReleaseFeed.matches(previous.system, model),
+                ReleaseFeed.matches(feed.compatible, model), ReleaseFeed.matches(feed.system, model));
     }
 
     void accept(ReleaseFeed feed) throws Exception {
@@ -65,6 +81,7 @@ final class UpdateStore {
     }
 
     static void rollback(SharedPreferences prefs, SharedPreferences.Editor edit) {
+        NativeUpdates.rollback(prefs, edit);
         if (!prefs.getBoolean("trial", false)) return;
         edit.putString("live", prefs.getString("previous", "")).remove("previous")
                 .remove("trial").putInt("rolledBack", prefs.getInt("applied", 0));

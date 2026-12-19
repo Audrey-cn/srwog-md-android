@@ -282,6 +282,79 @@ public class MainActivity extends SDLActivity {
     };
 
     private StartupSession startup;
+    private final java.util.concurrent.CountDownLatch closeStartup =
+            new java.util.concurrent.CountDownLatch(1);
+
+    // Called synchronously by the compatibility renderer on the SDL thread.
+    // A failed Vulkan constructor cannot be resumed in this process. Keep the UI
+    // responsive for feedback, and return only when the player closes it.
+    private void onVulkanStartup(String detail, boolean fatal) {
+        startup.vulkan(detail, fatal);
+        if (!fatal) return;
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) { closeStartup.countDown(); return; }
+            String gpu;
+            try { gpu = new StartupPolicy(startup.value("probe"), false).details; }
+            catch (IllegalArgumentException ignored) { gpu = "未记录系统驱动"; }
+            String report = startup.report(gpu, "图形初始化未完成");
+            String explanation = detail.contains("VK_KHR_push_descriptor")
+                    ? "当前驱动缺少游戏必需的 VK_KHR_push_descriptor 扩展，无法开始渲染。" : detail;
+            android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this,
+                    android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("图形初始化未完成")
+                    .setMessage("已停止本次启动，游戏数据和存档保留。请发送报告以便排查。\n\n"
+                            + explanation + "\n\n关闭后请重新打开游戏，或长按图标选择「更新与反馈」。")
+                    .setCancelable(false)
+                    .setPositiveButton("反馈问题", null)
+                    .setNegativeButton("关闭游戏", (d, which) -> closeStartup.countDown())
+                    .show();
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+                    .setOnClickListener(v -> Feedback.open(this, report));
+        });
+        try { closeStartup.await(); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+    }
+
+    // SDL also requests an orientation when it creates or resizes its window.
+    // Keep both landscape directions available even if the system is rotation locked.
+    @Override public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+        final int mode = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        if (getRequestedOrientation() != mode) setRequestedOrientation(mode);
+    }
+
+    private static String loadedRuntime;
+    private static boolean runtimeChosen;
+
+    @Override public void loadLibraries() {
+        NativeUpdates updates = new NativeUpdates(this);
+        if (!runtimeChosen) {
+            try {
+                java.io.File runtime = updates.resolve(CpuRuntime.compatible(this),
+                        StartupPolicy.TURNIP.equals(startup.value("requested")));
+                loadedRuntime = runtime == null ? null : runtime.getAbsolutePath();
+            } catch (Exception invalid) {
+                startup.vulkan("运行库或驱动校验失败，请重新启动", true);
+                throw new IllegalStateException("Native update unavailable. Restart the game.", invalid);
+            }
+        }
+        if (loadedRuntime == null) super.loadLibraries();
+        else {
+            try {
+                System.loadLibrary("SDL3");
+                System.load(loadedRuntime);
+                android.util.Log.i("GraphicsBoot", "Loaded signed " + updates.status());
+            } catch (LinkageError | SecurityException bad) {
+                updates.restoreInvalid();
+                startup.vulkan("运行库加载失败，请重新启动", true);
+                throw bad;
+            }
+        }
+        runtimeChosen = true;
+    }
+
+    @Override protected String getMainSharedObject() {
+        return loadedRuntime == null ? super.getMainSharedObject() : loadedRuntime;
+    }
 
     @Override protected String[] getLibraries() {
         return CpuRuntime.compatible(this) ? new String[]{"SDL3", "main_compat"} : super.getLibraries();
@@ -387,6 +460,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     public void onDestroy() {
+        closeStartup.countDown();
         if (controller != null) controller.close();
         cancelTacticalInput();
         mainHandler.removeCallbacksAndMessages(null);

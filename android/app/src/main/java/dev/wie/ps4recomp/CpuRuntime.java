@@ -12,7 +12,9 @@ final class CpuRuntime {
     }
 
     static boolean compatible(Context context) {
-        return FLAGS != 31 && new File(context.getApplicationInfo().nativeLibraryDir,
+        // The emulator's gfxstream bridge needs the guarded Vulkan queries
+        // even when the virtual CPU exposes every fast-path instruction.
+        return (FLAGS != 31 || "ranchu".equals(android.os.Build.HARDWARE)) && new File(context.getApplicationInfo().nativeLibraryDir,
                 "libmain_compat.so").isFile();
     }
 

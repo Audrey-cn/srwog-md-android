@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import zipfile
 from urllib.parse import urlparse
 
 
@@ -24,7 +25,13 @@ def main():
     p.add_argument('--gap', type=int, default=260)
     p.add_argument('--min-code', type=int, default=10)
     p.add_argument('--max-code', type=int)
+    p.add_argument('--bundle', type=Path, help='Output a signed-manifest-bound native ZIP')
+    p.add_argument('--bundle-revision', type=int)
+    p.add_argument('--bundle-url', default='')
+    p.add_argument('--native-dir', type=Path, help='Complete replacement snapshot for the same APK contract')
     args = p.parse_args()
+    if bool(args.bundle) != bool(args.bundle_revision) or ((args.bundle_url or args.native_dir) and not args.bundle):
+        p.error('Supply --bundle and --bundle-revision together')
     if args.out.resolve() in (args.key.resolve(), args.apk.resolve()):
         p.error('Output must be a new manifest path')
     pub = subprocess.check_output(['openssl','pkey','-in',args.key,'-pubout','-outform','DER'])
@@ -46,6 +53,28 @@ def main():
                    bytes=size, sha256=hashlib.sha256(args.apk.read_bytes()).hexdigest(), url=args.url,
                    config=dict(tapRadiusDp=args.radius, tapGapMs=args.gap, safeModels=args.safe_models,
                                systemModels=args.system_models))
+    if args.bundle:
+        u = urlparse(args.bundle_url)
+        if (not 1 <= args.bundle_revision < 2**31 or
+                (args.bundle_url and (u.scheme != 'https' or not u.hostname or u.username is not None)) or
+                args.bundle.resolve() in (args.out.resolve(), args.key.resolve(), args.apk.resolve())):
+            p.error('Invalid native bundle options')
+        files = {}
+        with zipfile.ZipFile(args.apk) as apk, zipfile.ZipFile(args.bundle, 'x') as archive:
+            for name in ('libmain.so', 'libmain_compat.so', 'libvulkan_freedreno.so'):
+                body = ((args.native_dir / name).read_bytes() if args.native_dir else
+                        apk.read('lib/arm64-v8a/' + name))
+                if not (65536 <= len(body) <= 128*1024**2 and body[:6] == b'\x7fELF\x02\x01'
+                        and body[16:20] == b'\x03\x00\xb7\x00'):
+                    p.error('Expected ARM64 shared object: ' + name)
+                files[name] = dict(bytes=len(body), sha256=hashlib.sha256(body).hexdigest())
+                archive.writestr(zipfile.ZipInfo(name), body, compress_type=zipfile.ZIP_DEFLATED)
+        blob = args.bundle.read_bytes()
+        if len(blob) > 256*1024**2:
+            p.error('Native snapshot exceeds the launcher limit')
+        payload['native'] = dict(baseCode=int(code), abi='arm64-v8a', revision=args.bundle_revision,
+                                 url=args.bundle_url, bytes=len(blob), sha256=hashlib.sha256(blob).hexdigest(),
+                                 files=files)
     data = json.dumps(payload, ensure_ascii=False, separators=(',',':')).encode()
     sig = subprocess.check_output(['openssl','dgst','-sha256','-sign',args.key],input=data)
     envelope = json.dumps(dict(payload=base64.b64encode(data).decode(),

@@ -10,7 +10,7 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Android%20ARM64%20(API%2026%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com/)
 [![Graphics](https://img.shields.io/badge/Renderer-Vulkan%20%2B%20Turnip%201.4.370-AC162C?style=flat-square&logo=vulkan&logoColor=white)](https://www.vulkan.org/)
-[![Release](https://img.shields.io/badge/Android-1.3.0%20Launcher-0A66C2?style=flat-square)](#launcher-130)
+[![Release](https://img.shields.io/badge/Android-1.4.0%20Launcher-0A66C2?style=flat-square)](#launcher-140)
 [![APK](https://img.shields.io/badge/APK-Separate%20game%20data-6F42C1?style=flat-square)](#build-a-local-byog-copy)
 [![BYOG](https://img.shields.io/badge/Assets-BYOG%20Only%20(Zero%20Copyrighted%20Data)-D97706?style=flat-square)](#legal--non-commercial-study-disclaimer)
 [![License](https://img.shields.io/badge/License-GPL--2.0-blue?style=flat-square)](LICENSE)
@@ -24,6 +24,19 @@
 </div>
 
 ---
+
+<a id="launcher-140"></a>
+
+## 1.4.0 · 热更新 / ホットアップデート / 핫 업데이트 / Native updates
+
+[Android APK](https://github.com/TrombeCryB/srwog-md-android/releases/download/v1.4.0/MoonDwellers-1.4.0.apk) · [Release](https://github.com/TrombeCryB/srwog-md-android/releases/tag/v1.4.0) · [Update protocol](docs/android-launcher-updates.md)
+
+| | |
+|---|---|
+| 简体中文 | 旧版请先覆盖安装 1.4.0，勿卸载或清除数据。长按图标 → 更新与反馈 → 检查更新。以后兼容的运行库和 Turnip 驱动可在确认下载后于下次启动生效，试用启动失败自动回退。启动器本身仍需安装新 APK。新增横屏双向旋转、普通缓冲区兼容与启动诊断。 |
+| 日本語 | 旧版に 1.4.0 を上書きし、アプリのデータを残してください。アイコンの長押しで更新画面を開けます。対応するランタイムと Turnip はダウンロードを承認すると次の起動で有効になり、起動失敗時に元に戻ります。ランチャーの更新には APK が必要です。左右の横画面、通常バッファ、起動診断に対応しました。 |
+| 한국어 | 기존 앱을 지우지 말고 1.4.0을 덮어 설치하세요. 아이콘을 길게 눌러 업데이트 화면을 엽니다. 호환 런타임과 Turnip은 다운로드 승인 후 다음 실행 시 적용되며 시작에 실패하면 이전 버전으로 돌아갑니다. 런처 변경에는 APK 설치가 필요합니다. 양방향 가로 화면, 일반 버퍼와 시작 진단을 지원합니다. |
+| English | Install 1.4.0 over the existing app without clearing storage. Long-press the icon to check for updates. Approved runtime and Turnip snapshots take effect on the next launch and roll back on a detected startup failure. Launcher changes still require an APK. This release also adds both landscape orientations, dense buffers and improved startup diagnostics. |
 
 <a id="launcher-130"></a>
 

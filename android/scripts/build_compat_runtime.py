@@ -79,6 +79,89 @@ def branch(delta):
     return 0x14000000 | ((delta >> 2) & 0x3ffffff)
 
 
+def link_renderer_checks(image, extra, base, tools):
+    """Link only the audited ARM64 runtime's Vulkan startup adapters."""
+    source = Path(__file__).resolve().parents[1] / 'native/vulkan_startup_guard.c'
+    sites = {
+        0x555d34: ('guard_renderer', ''),
+        0x5573fc: ('guard_features', 'mov x2, x25'),
+        0x558cac: ('guard_queues', 'mov x3, x8'),
+        0x51c380: ('guard_requirements', 'mov x3, x9; mov x4, x19'),
+        0x537254: ('guard_fault_pipeline', 'mov x6, x8'),
+        0x51d65c: ('guard_arena', ''),
+        0x51dfd4: ('guard_arena', ''),
+        0x51dfec: ('guard_resident', ''),
+        0x4f93a4: ('guard_dma', ''),
+        0x51cac8: ('guard_release', 'mov x1, x19'),
+        0x5598dc: ('guard_device', 'mov x4, x28'),
+        0x5615ec: ('guard_resolve', 'mov x2, x8'),
+        0x56182c: ('guard_resolve_create', 'mov x2, x8; mov x3, x19'),
+        0x52ff98: ('guard_semaphore', 'mov x4, x25'),
+    }
+    # All addresses and dispatch offsets belong to the SHA-256 pinned input.
+    imports = {'SDL_GetAndroidJNIEnv': 0x32d1ac0, 'SDL_GetAndroidActivity': 0x32d1af0,
+               'memset': 0x32d0950, 'memcpy': 0x32d06f0, 'vsnprintf': 0x32d0730, '_exit': 0x32d0720}
+    imports.update(renderer_create=0x557190, sparse_get=0x51e25c, sparse_resident=0x51ea68,
+                   sparse_dma=0x51ff70, sync_range=0x51f948, semaphore_release=0x530724,
+                   cache_alloc=0x32d1010, cache_free=0x32d0fd0, buffer_init=0x528aa4,
+                   buffer_release=0x527950, stage_get=0x54744c, stage_flush=0x529614,
+                   buffer_copy=0x53b720)
+    direct = {0x555d34:'renderer_create',0x51d65c:'sparse_get',0x51dfd4:'sparse_get',
+              0x51dfec:'sparse_resident',0x4f93a4:'sparse_dma',0x51cac8:'semaphore_release'}
+    # Exhausted sparse-family search. w10 is the valid graphics family. Request
+    # it once, and use the dense buffer path instead of submitting sparse binds.
+    if struct.unpack_from('<II', image, 0x558f68) != (0xeb09013f,0x54005b00):
+        raise ValueError('Unexpected sparse queue search')
+    struct.pack_into('<II',image,0x558f68,0x2a0a03f3,branch(0x558f84-0x558f6c))
+    # vkSetDebugUtilsObjectNameEXT is optional. Skip the label entirely when
+    # it is absent, as on the Android 14 SwiftShader loader.
+    # Each type-specialized label helper has its own epilogue. Validate both
+    # the optional dispatch slot and its success branch before linking.
+    labels = (0x528c84, 0x534684, 0x534e98, 0x539a54, 0x53a268, 0x546628,
+              0x54e014, 0x5ee1cc, 0x6140c0)
+    for pc in labels:
+        if struct.unpack_from('<4I', image, pc-8) != (0xf945dd08, 0xa9048be9, 0xd63f0100, 0x34003040):
+            raise ValueError(f'Unexpected debug label call at {pc:#x}')
+        imports[f'label_end_{pc:x}'] = pc + 4 + 0x608
+    start = base + len(extra)
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td)
+        cc = tools/'aarch64-linux-android26-clang'
+        asm = '.text\n' + ''.join(f'.global enter_{fn}\nenter_{fn}:\n{args}\nb {fn}\n'
+                                    for fn, args in dict(sites.values()).items())
+        for pc in labels:
+            asm += (f'.global optional_{pc:x}\noptional_{pc:x}:\n'
+                    f'cbz x8, 1f\nbr x8\n1: b label_end_{pc:x}\n')
+        subprocess.run([cc, '-c', '-x','assembler','-', '-o',path/'abi.o'], input=asm.encode(), check=True)
+        subprocess.run([cc,'-march=armv8-a','-O2','-ffreestanding','-fno-builtin','-fno-stack-protector',
+                        '-fno-unwind-tables','-fvisibility=hidden','-Wall','-Wextra','-Werror',
+                        '-c', source, '-o',path/'guard.o'],check=True)
+        script = ''.join(f'{name} = {addr:#x};\n' for name,addr in imports.items())
+        script += f'SECTIONS {{ . = {start:#x}; .guard : {{ *(.text*) *(.rodata*) }} }}'
+        (path/'guard.ld').write_text(script)
+        subprocess.run([tools/'ld.lld', '-T',path/'guard.ld', '-e', 'enter_guard_device',
+                        path/'abi.o',path/'guard.o','-o',path/'guard.elf'],check=True)
+        with (path/'guard.elf').open('rb') as file:
+            elf = ELFFile(file)
+            code = elf.get_section_by_name('.guard')
+            if any(s.name != '.guard' and s['sh_flags'] & 2 and s['sh_size'] for s in elf.iter_sections()):
+                raise ValueError('Unexpected loadable data in guard')
+            extra.extend(bytes(code['sh_addr'] - start))
+            extra.extend(code.data())
+            symbols = elf.get_section_by_name('.symtab')
+            for pc in labels:
+                label = symbols.get_symbol_by_name(f'optional_{pc:x}')[0]['st_value']
+                struct.pack_into('<I', image, pc, 0x80000000 | branch(label-pc))
+            for pc, (fn, _) in sites.items():
+                expected = 0x80000000 | branch(imports[direct[pc]] - pc) if pc in direct else 0xd63f0100
+                if fn == 'guard_features':
+                    expected = 0xd63f0120  # blr x9
+                if struct.unpack_from('<I', image, pc)[0] != expected:
+                    raise ValueError('Unexpected Vulkan dispatch site')
+                target = symbols.get_symbol_by_name('enter_' + fn)[0]['st_value']
+                struct.pack_into('<I', image, pc, 0x80000000 | branch(target - pc))
+
+
 def build(source, output, tools):
     image = bytearray(source.read_bytes())
     if hashlib.sha256(image).hexdigest() != SOURCE:
@@ -118,6 +201,7 @@ def build(source, output, tools):
         struct.pack_into('<I', image, pos, branch(base + len(extra) - pc))
         extra.extend(ops[word])
         extra.extend(struct.pack('<I', branch(pc + 4 - (base + len(extra)))))
+    link_renderer_checks(image, extra, base, tools)
     image.extend(bytes(-len(image) % 16384))
     struct.pack_into('<II6Q', image, ph, 1, 5, len(image), base, base, len(extra), len(extra), 16384)
     image.extend(extra)

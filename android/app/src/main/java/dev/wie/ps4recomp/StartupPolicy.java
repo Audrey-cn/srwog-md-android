@@ -40,6 +40,11 @@ final class StartupPolicy {
 
     private static String flag(String bit) { return "1".equals(bit) ? "✓" : "×"; }
 
+    boolean canRetryPolicy(boolean oldSafe, boolean oldSystem, boolean safe, boolean useSystem) {
+        if (preferred.isEmpty()) return false;
+        return (safe && !oldSafe) || (system && useSystem && !oldSystem);
+    }
+
     boolean supports(String track) {
         return TURNIP.equals(track) ? turnip : SYSTEM.equals(track) && system;
     }
@@ -72,6 +77,28 @@ final class StartupPolicy {
         } catch (IllegalArgumentException | IndexOutOfBoundsException bad) {
             return false;
         }
+    }
+
+    // Keep the GPU identity and the newest completed startup steps.
+    static String appendTrace(String trace, String detail) {
+        if (trace.equals(detail) || trace.endsWith("\n" + detail)) return trace;
+        String joined = trace.isEmpty() ? detail : trace + "\n" + detail;
+        while (joined.length() > 640) {
+            int keep = 0;
+            while (joined.startsWith("queues=", keep) || joined.startsWith("GPU=", keep)) {
+                int end = joined.indexOf('\n', keep);
+                if (end < 0) break;
+                keep = end + 1;
+            }
+            int next = joined.indexOf('\n', keep);
+            if (next < 0) {
+                next = joined.indexOf('\n');
+                if (next < 0) return joined.substring(joined.length() - 640);
+                keep = 0;
+            }
+            joined = joined.substring(0, keep) + joined.substring(next + 1);
+        }
+        return joined;
     }
 
     static boolean crashed(int reason, boolean foreground) {

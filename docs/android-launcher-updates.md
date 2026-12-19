@@ -1,4 +1,4 @@
-# Android launcher 1.3.0
+# Android launcher 1.4.0
 
 ## Updating an existing local build
 
@@ -10,7 +10,7 @@ Long-press the app icon and choose 更新与反馈 on launchers with shortcut su
 
 The Turnip build checks the latest GitHub Release of this fork for a signed update.json asset. No release is required for offline use. Local files can be selected through the Android document picker. ReleaseFeed verifies an RSA/SHA-256 signature over the exact decoded JSON bytes, package, schema, monotonically increasing revision and version range. The public key is in ReleaseFeed.java. Independent maintainers must replace the key and endpoint for their own channel. Keep both private signing keys and all local build artifacts outside Git.
 
-Supported settings are tap radius (16–60 dp), tap gap (160–450 ms), and comma-separated exact Android model names for compatibility mode and supported system Vulkan selection. Driver capability checks still apply. The next normal start uses the new settings. Until stable presentation is recorded, a detected startup crash restores the previous settings and blocks that revision. A new revision is required to retry. This rollback covers configuration only. There is no automatic APK downgrade.
+Supported settings are tap radius (16–60 dp), tap gap (160–450 ms), and comma-separated exact Android model names for compatibility mode and supported system Vulkan selection. Driver capability checks still apply. The next normal start uses the new settings. Until stable presentation is recorded, a detected startup crash restores the previous settings and blocks that revision. A new revision is required to retry. Configuration and native trial states are tracked separately. An APK is never automatically downgraded.
 
 The optional APK URL must use HTTPS. Omitting it creates a local-only manifest. The updater checks byte length, SHA-256, package name, higher version code, version name and signing certificate before granting the Android installer read access to one private file. Only the system installer can install the update after user confirmation. Do not publish translated game code, game archives, keys or local APKs here.
 
@@ -21,6 +21,28 @@ python3 android/scripts/sign_launcher_update.py "$APK" "$OUT/update.json" \
   --tools "$ANDROID_HOME/build-tools/35.0.0" --key "$UPDATE_KEY" \
   --revision 1 --min-code 10 --notes 'Launcher update' --radius 28 --gap 260
 ```
+
+## Signed native snapshots
+
+Install 1.4.0 once over the existing app. The version code is 13. A signed manifest can include a native snapshot for exactly that launcher version and arm64-v8a. Revision 1 corresponds to the libraries already in the APK. An identical baseline is never downloaded automatically. Older launchers ignore the extra manifest field and can still offer the newer APK.
+
+For a compatible fix, keep the base APK and its version code, package a complete set of the three ARM64 libraries, and increment both revision counters. For a settings-only change, increment only the manifest revision and retain the same snapshot metadata so users who missed it can still update. Use immutable HTTPS asset URLs. Example for a future release, using a fresh output directory and a verified matching launcher:
+
+```sh
+python3 android/scripts/sign_launcher_update.py "$APK" "$OUT/update.json" \
+  --tools "$ANDROID_HOME/build-tools/35.0.0" --key "$UPDATE_KEY" \
+  --revision "$FEED_REV" --min-code 13 --max-code 13 --notes "$NOTES" \
+  --url "$BASE_APK_URL" --native-dir "$ABI" --bundle "$OUT/native.zip" \
+  --bundle-revision "$NATIVE_REV" --bundle-url "$NATIVE_URL"
+```
+
+Omit --native-dir to extract the snapshot directly from the signed APK. The ZIP contains only libmain.so, libmain_compat.so and libvulkan_freedreno.so. Keep the SDL/JNI ABI, the app-private driver discovery paths and all packaged dependencies compatible. A launcher UI, permission, SDL, Java or ABI change requires a new APK and a new version code. Only distribute artifacts for which you have redistribution rights.
+
+Upload verified assets before making the signed update.json the latest release. The app uses the same verification path for a selected local manifest and ZIP. Download requires player confirmation. The launcher limits compressed bundles to 256 MiB and each library to 128 MiB. It checks the signed length and SHA-256 of the ZIP and each file, the closed filename list and ELF header, then promotes a read-only directory in private storage. Before launch it verifies the signed metadata again and checks the selected files. A manual Turnip source is preserved. Never modify executable files in a running session.
+
+The first launch is provisional until the existing presentation watchdog reports stability. A detected startup crash or explicit Vulkan failure restores the previous proven slot, or the bundled libraries. A failed or manually removed revision will not be offered again. Issue a higher revision to retry. A driver staged on a device does not establish that its GPU can run Turnip. System Vulkan capability checks remain in force.
+
+Run NativeBundleTest with the signed manifest and ZIP on the host alongside UpdateTest. Check the actual R8 APK on Android, including local import, rejection of an incorrect payload, activation and rollback. Check both renderer paths on suitable devices before claiming model support.
 
 ## CPU compatibility
 

@@ -9,7 +9,7 @@ import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
 import javax.net.ssl.HttpsURLConnection;
 
-/** Only signed data and an OS-installed APK. No downloaded executable plugins. */
+/** Signed settings, version-bound native snapshots and OS-installed launcher upgrades. */
 final class ReleaseFeed {
     static final String CHANNEL = "https://github.com/TrombeCryB/srwog-md-android/releases/latest/download/update.json";
     private static final String KEY = "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAySdVaSGgzd6NemM4RoZw94iLgwiesi8KdFM/lp/eI/5Hs09vP+VipUJEIN9XXH5qQ25HYNlFR7gvIRqvKVnpoJ8aCvaWXrmlWXfz76ZONvlWWd0lgb5pqHVidOY6ty6adqrDKJaTm3L+HWtWMyGuQj2e0omiGv+h4/SWDIVfPLuxGVhvKtqJwo0xb96dunRdFbWMSJfJNnLuWQPvvnVR6IbKb/zPrNNCEsiLbI2z7BY+wJTfSFYxkBKta3mwCfUEdDAAq+WDq6q9DroDGFGp7nRU/6cphiP1uPLlfHMsOb4FeZIBoAKlznmh1cwtWZD6kvUyb/Shta8Uj0l4Ray3skfsiDxDQIwpShib7TUF8zB/cctiTb1eL/BzPKO4Ho8w5tLnYhvCLepY12DCYxJ6yfWKA53UZIi7obc/0lZFLFlLkzWRd+YYXJQZRP+0T4mq5wTJ03EeyQYtVNxxSlPhbN+7qYjL7lr8qVMoO5aVedZLPXwLZyD90BvWHETCCq/RAgMBAAE=";
@@ -17,8 +17,9 @@ final class ReleaseFeed {
     final String raw, name, notes, url, hash, compatible, system;
     final int code, revision, min, max, radius, gap;
     final long size;
+    final NativeBundle bundle;
 
-    private static int value(JSONObject obj, String field, int min, int max) throws Exception {
+    static int value(JSONObject obj, String field, int min, int max) throws Exception {
         long n = obj.getLong(field);
         if (n < min || n > max) throw new IOException(field);
         return (int)n;
@@ -54,6 +55,7 @@ final class ReleaseFeed {
         gap = value(config, "tapGapMs", 160, 450);
         compatible = config.getString("safeModels");
         system = config.getString("systemModels");
+        bundle = json.has("native") ? new NativeBundle(json.getJSONObject("native"), code) : null;
     }
 
     boolean applies(int installed) { return installed >= min && installed <= max; }
@@ -91,7 +93,7 @@ final class ReleaseFeed {
         byte[] buffer = new byte[4096];
         for (int n; (n = in.read(buffer)) != -1;) {
             if (out.size() + n > LIMIT || Thread.currentThread().isInterrupted()) throw new IOException();
-            out.write(buffer, 0, n);
+            if (out != null) out.write(buffer, 0, n);
         }
         return out.toString("UTF-8");
     }
@@ -105,6 +107,10 @@ final class ReleaseFeed {
     interface Progress { void set(int percent); }
 
     void copyVerified(InputStream in, OutputStream out, Progress progress) throws Exception {
+        verify(in, out, size, hash, progress);
+    }
+
+    static void verify(InputStream in, OutputStream out, long size, String hash, Progress progress) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         long total = 0;
         int percent = -1;
@@ -113,7 +119,7 @@ final class ReleaseFeed {
             total += n;
             if (total > size || Thread.currentThread().isInterrupted()) throw new IOException();
             digest.update(buffer, 0, n);
-            out.write(buffer, 0, n);
+            if (out != null) out.write(buffer, 0, n);
             int p = (int)(total * 100 / size);
             if (p != percent) progress.set(percent = p);
         }

@@ -3,9 +3,47 @@ package dev.wie.ps4recomp;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.util.*;
+import java.util.regex.*;
 
 /** Extract only module names and relative PCs from Android's native tombstone.proto. */
 final class CrashFrames {
+    // The runtime may terminate with _exit(1) after logging a signal. Only
+    // preserve a relative code location, never the raw path or register dump.
+    private static final Pattern LOG = Pattern.compile(
+            "^\\s*(\\d+)\\.(\\d{3})\\s+(\\d+)\\s+(\\d+) E PS4CRASH\\s*: (.*)$");
+    private static final Pattern HOST = Pattern.compile(
+            "Host PC=0x([0-9a-fA-F]{1,16}) .*?base=0x([0-9a-fA-F]{1,16}) dso=(?:.*/)?(lib[0-9A-Za-z_.+-]{1,64}\\.so) sym=.*");
+    private static final Pattern SIGNAL = Pattern.compile("signal=(\\d{1,2}) si_code=(-?\\d{1,10}) .*");
+
+    static String handled(BufferedReader lines, int pid, long start, long end) throws IOException {
+        if (pid <= 0 || start <= 0 || end < start) return "";
+        Map<String,String> locations = new HashMap<>();
+        String answer = "";
+        for (String line; (line = lines.readLine()) != null;) {
+            Matcher log = LOG.matcher(line);
+            if (!log.matches() || !log.group(3).equals(Integer.toString(pid))) continue;
+            try {
+                long at = Long.parseLong(log.group(1) + log.group(2));
+                if (at < start || at > end) continue;
+                String tid = log.group(4), msg = log.group(5);
+                Matcher host = HOST.matcher(msg), signal = SIGNAL.matcher(msg);
+                if (msg.startsWith("Host PC=")) {
+                    locations.remove(tid);
+                    if (!host.matches()) continue;
+                    long pc = Long.parseUnsignedLong(host.group(1), 16);
+                    long base = Long.parseUnsignedLong(host.group(2), 16);
+                    long offset = pc - base;
+                    if (base != 0 && Long.compareUnsigned(pc, base) >= 0 && offset < (1L << 32))
+                        locations.put(tid, "\n" + host.group(3) + " +0x" + Long.toHexString(offset));
+                } else if (signal.matches()) {
+                    answer = "\n运行库记录  signal=" + signal.group(1) + " si_code=" + signal.group(2)
+                            + locations.getOrDefault(tid, "");
+                }
+            } catch (NumberFormatException ignored) {}
+        }
+        return answer;
+    }
+
     private static long number(ByteBuffer in) throws IOException {
         long n = 0;
         for (int shift = 0; shift < 64; shift += 7) {

@@ -52,7 +52,7 @@ final class StartupSession {
     }
 
     private void stable(String driver, String source) {
-        prefs.edit().remove("trial").remove("previous").putBoolean("pending", false).putString("stable", driver)
+        prefs.edit().remove("hotTrial").remove("hotPrevious").remove("trial").remove("previous").putBoolean("pending", false).putString("stable", driver)
                 .putBoolean("safe", prefs.getBoolean("tryingSafe", false))
                 .putInt("failures", 0).remove("failed").putString("stage", "已通过启动检查")
                 .putString("actual", driver).putString("evidence", source).commit();
@@ -109,7 +109,7 @@ final class StartupSession {
     void reconcile() {
         if (running || !prefs.getBoolean("pending", false) || sample()) return;
         int reason = -1, status = 0;
-        long crashAt = 0;
+        long crashAt = 0, selfExitAt = 0;
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 ActivityManager manager = app.getSystemService(ActivityManager.class);
@@ -120,6 +120,8 @@ final class StartupSession {
                     reason = exit.getReason();
                     status = exit.getStatus();
                     if (reason == 5) crashAt = exit.getTimestamp();
+                    if (reason == ApplicationExitInfo.REASON_EXIT_SELF && status == 1)
+                        selfExitAt = exit.getTimestamp();
                     break;
                 }
             } catch (RuntimeException ignored) {}
@@ -130,10 +132,28 @@ final class StartupSession {
         String summary = new Date(prefs.getLong("time", 0)) + " · " + last + " · "
                 + value("stage") + " · exit=" + reason + " status=" + status;
         SharedPreferences.Editor edit = prefs.edit().putBoolean("pending", false)
-                .putString("exit", summary);
+                .putString("exit", summary).putLong("selfExitAt", selfExitAt);
         if (failed) UpdateStore.rollback(prefs, edit);
         if (failed) edit.putLong("crashAt", crashAt).putInt("failures", failures()+1).putString("failed", value("actual"))
                 .putString("failure", summary);
+        edit.commit();
+    }
+
+    // Called before the renderer starts submitting frames. Preserve the actual
+    // driver and result even when the watchdog has not yet taken its first sample.
+    void vulkan(String detail, boolean fatal) {
+        sample();
+        String trace = value("vkStartup");
+        Log.i("GraphicsBoot", detail);
+        SharedPreferences.Editor edit = prefs.edit().putString("vkStartup", StartupPolicy.appendTrace(trace, detail));
+        if (fatal) {
+            String last = value("actual").isEmpty() ? value("requested") : value("actual");
+            String summary = new Date() + " · " + last + " · " + detail;
+            UpdateStore.rollback(prefs, edit);
+            edit.putBoolean("pending", false).putString("stage", "Vulkan 启动保护")
+                    .putInt("failures", failures()+1).putString("failed", last)
+                    .putString("failure", summary).putString("exit", summary).remove("crashAt");
+        }
         edit.commit();
     }
 
@@ -175,7 +195,7 @@ final class StartupSession {
             env("PS4RT_VSYNC", "1");
         }
         if (!prefs.edit().putBoolean("pending", true).putBoolean("foreground", true)
-                .putString("requested", plan.driver).remove("actual").remove("evidence").putBoolean("tryingSafe", plan.safe)
+                .putString("requested", plan.driver).remove("selfExitAt").remove("crashAt").remove("vkStartup").remove("actual").remove("evidence").putBoolean("tryingSafe", plan.safe)
                 .putInt("pid", android.os.Process.myPid()).putLong("time", System.currentTimeMillis())
                 .putString("stage", "加载运行库").commit()) throw new IOException();
         running = true;
@@ -205,7 +225,23 @@ final class StartupSession {
         if (!file.delete()) throw new IOException();
     }
 
+    // Run only on the feedback/export worker. A missing or rotated log
+    // supplies no evidence about the cause of an exit.
     String crashFrames() {
+        long end = prefs.getLong("selfExitAt", 0);
+        if (end > 0) {
+            int pid = prefs.getInt("pid", 0);
+            if (pid <= 0) return "";
+            Process reader = null;
+            try {
+                reader = new ProcessBuilder("/system/bin/logcat", "-b", "main", "-d", "-v", "epoch",
+                        "--pid=" + pid, "-s", "PS4CRASH:E").start();
+                try (BufferedReader lines = new BufferedReader(new InputStreamReader(reader.getInputStream()))) {
+                    return CrashFrames.handled(lines, pid, prefs.getLong("time", 0), end);
+                }
+            } catch (IOException | SecurityException ignored) { return ""; }
+            finally { if (reader != null) reader.destroy(); }
+        }
         long time = prefs.getLong("crashAt", 0);
         if (Build.VERSION.SDK_INT < 31) return "";
         try {
@@ -231,8 +267,9 @@ final class StartupSession {
         return "月之民 · 图形诊断  " + version + " · 配置 " + (live == null ? "内置" : live.revision) + "\n" + Build.MANUFACTURER + " " + Build.MODEL
                 + " · Android " + Build.VERSION.RELEASE + " / API " + Build.VERSION.SDK_INT
                 + " · page=" + Os.sysconf(android.system.OsConstants._SC_PAGESIZE)
-                + "\n" + CpuRuntime.details(app) + "\n" + gpu + "\n" + issue + "\n最近阶段  " + value("stage")
+                + "\n" + new NativeUpdates(app).status() + "\n" + CpuRuntime.details(app) + "\n" + gpu + "\n" + issue + "\n最近阶段  " + value("stage")
                 + "\n请求驱动  " + value("requested") + " · 实际驱动  " + value("actual")
+                + (value("vkStartup").isEmpty() ? "" : "\n运行库检测\n" + value("vkStartup"))
                 + "\n兼容模式  " + prefs.getBoolean("tryingSafe", false)
                 + "\n已验证驱动  " + value("stable") + " " + value("evidence") + "\n连续失败  " + failures()
                 + "\n最近退出  " + value("exit") + "\n启动异常  " + value("failure") + "\n";

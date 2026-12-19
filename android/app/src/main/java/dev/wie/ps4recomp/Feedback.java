@@ -9,7 +9,7 @@ import android.widget.*;
 
 final class Feedback {
     private static final String ISSUES = "https://github.com/TrombeCryB/srwog-md-android/issues/new";
-    static void open(StartupActivity a, String report) {
+    static void open(android.app.Activity a, String report) {
         LinearLayout layout = new LinearLayout(a);
         layout.setOrientation(LinearLayout.VERTICAL);
         int pad = (int)(18 * a.getResources().getDisplayMetrics().density);
