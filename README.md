@@ -227,3 +227,9 @@ This project is an independent, non-commercial **software preservation, AOT comp
 ## Contact & Technical Exchange
 
 Interested in AOT recompilation, Android Vulkan/Turnip tuning, or console-to-touch UX research? Feel free to open a GitHub Issue in this fork.
+
+## Maintainer’s note on open research
+
+I oppose [Anthropic’s different rules for public and internal models in LLM pretraining research](https://www.anthropic.com/news/expanding-safeguards-ai-research). I ask Anthropic and those acting on its behalf to refrain from using this project for training, evaluation, or improving Claude and Claude Code.
+
+This is a voluntary request from the maintainer. It changes no license, grants no additional rights, and does not restrict independent developers’ choice of tools.
