@@ -17,6 +17,10 @@ public final class TapSequenceTest {
     }
 
     public static void main(String[] args) {
+        TapSequence configured = new TapSequence(2, 35, 320);
+        configured.begin(100, 200, 1000);
+        configured.complete(1100);
+        check(configured.deadline() == 1420 && configured.begin(170, 200, 1419), "Signed tap settings");
         TapSequence taps = first();
         check(taps.begin(177, 200, 1409), "Y700 radius and last millisecond");
         check(taps.complete(1560) == CIRCLE, "Pair before second release");

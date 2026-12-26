@@ -48,17 +48,74 @@ if (localByogIcon && (!localIconSrc.isFile() || !localIconScript.isFile())) {
     )
 }
 
+// A source build never inherits a contributor's runtime signing authority.
+def channel = providers.gradleProperty('srwUpdateUrl').orElse('').get()
+def publicKey = providers.gradleProperty('srwUpdatePublicKey').orElse('').get()
+def issues = providers.gradleProperty('srwIssuesUrl')
+        .orElse('https://github.com/Audrey-cn/srwog-md-android/issues/new').get()
+if (channel.isEmpty() != publicKey.isEmpty()) {
+    throw new GradleException('Configure srwUpdateUrl and srwUpdatePublicKey together.')
+}
+for (String target : (channel ? [channel, issues] : [issues])) {
+    def parsed = new URI(target)
+    if (parsed.scheme != 'https' || !parsed.host || parsed.userInfo != null || parsed.fragment != null ||
+            parsed.query != null || parsed.toASCIIString() != target) {
+        throw new GradleException('Use a canonical HTTPS endpoint without credentials, query or fragment.')
+    }
+}
+if (publicKey) {
+    def spec = new java.security.spec.X509EncodedKeySpec(java.util.Base64.decoder.decode(publicKey))
+    def key = java.security.KeyFactory.getInstance('RSA').generatePublic(spec)
+    if (key.modulus.bitLength() < 2048) throw new GradleException('Use an RSA public key of at least 2048 bits.')
+}
+
+// Both supported SDL releases load native libraries immediately after Activity.onCreate.
+// Let a rejected task restoration finish without entering SDL. Never edit the SDK checkout.
+def stagedSdl = layout.buildDirectory.dir("generated/launcherSdl")
+def stageLauncherSdl = tasks.register('stageLauncherSdl', Sync) {
+    from "${sdl3Src}/android-project/app/src/main/java"
+    into stagedSdl
+    filteringCharset = 'UTF-8'
+    filesMatching('org/libsdl/app/SDLActivity.java') {
+        filter { String line ->
+            line.trim() == 'super.onCreate(savedInstanceState);' ?
+                    line + '\n        if (isFinishing()) return; // Launcher rejected restoration.' : line
+        }
+    }
+    doLast {
+        def glue = stagedSdl.get().file('org/libsdl/app/SDLActivity.java').asFile.getText('UTF-8')
+        def guard = 'if (isFinishing()) return; // Launcher rejected restoration.'
+        if (glue.count(guard) != 1 || glue.indexOf(guard) > glue.indexOf('loadLibraries();'))
+            throw new GradleException('Check the launcher restore guard against this SDLActivity version.')
+    }
+}
+tasks.named('preBuild') { dependsOn stageLauncherSdl }
+
 android {
+    buildFeatures { buildConfig true }
     namespace 'dev.wie.ps4recomp'
     compileSdk 35
     ndkVersion '28.2.13676358'
 
     defaultConfig {
         applicationId 'dev.wie.ps4recomp'
+        buildConfigField 'String', 'SRW_UPDATE_URL', groovy.json.JsonOutput.toJson(channel)
+        buildConfigField 'String', 'SRW_UPDATE_PUBLIC_KEY', groovy.json.JsonOutput.toJson(publicKey)
+        buildConfigField 'String', 'SRW_ISSUES_URL', groovy.json.JsonOutput.toJson(issues)
+        if (providers.gradleProperty('srwTurnipUpgrade').orNull == 'true') {
+            applicationIdSuffix '.turnip'
+            versionNameSuffix '-turnip'
+        }
+        if (ciJavaOnly) testInstrumentationRunner 'dev.wie.ps4recomp.LauncherCheck'
         minSdk 26
         targetSdk 34
-        versionCode 7
-        versionName '1.1.0'
+        versionCode 15
+        versionName '1.5.0'
+        def archivePair = providers.gradleProperty('srwLocalGameArchive').orElse('').get()
+        if (archivePair && !(archivePair ==~ /[0-9a-f]{64} [1-9][0-9]{0,10}/)) {
+            throw new GradleException('Expected the SHA-256 and byte count from pack_local_data.py')
+        }
+        resValue 'string', 'local_game_archive', archivePair
 
         ndk {
             abiFilters 'arm64-v8a'
@@ -86,7 +143,7 @@ android {
 
     sourceSets.main {
         // SDLActivity and its Java glue live in the SDL3 source tree.
-        java.srcDirs += ["${sdl3Src}/android-project/app/src/main/java"]
+        java.srcDir(stagedSdl)
         if (usePrebuiltJni) {
             jniLibs.srcDirs = [prebuiltJniDir]
         } else if (!ciJavaOnly) {
@@ -126,6 +183,7 @@ android {
 
     buildTypes {
         debug {
+            if (ciJavaOnly) applicationIdSuffix '.launchertest'
             debuggable true
             jniDebuggable true
         }
@@ -201,4 +259,34 @@ if (!ciJavaOnly && !usePrebuiltJni) {
         dependsOn copySdl3
         dependsOn copyTurnip
     }
+}
+
+// The SDK-only CI shell has no SDL binary. For playable builds the JNI registration
+// signatures must agree before ART sees them (nativeSetupJNI changed in SDL 3.4).
+if (!ciJavaOnly) {
+    def verifyRuntime = tasks.register('verifySdlRuntime') {
+        def glue = file("${sdl3Src}/android-project/app/src/main/java/org/libsdl/app/SDLActivity.java")
+        def binary = usePrebuiltJni ? file("${prebuiltJniDir}/arm64-v8a/libSDL3.so") :
+                file("${sdl3Root}/lib/libSDL3.so")
+        inputs.files(glue, binary)
+        doLast {
+            if (usePrebuiltJni && !file("${prebuiltJniDir}/arm64-v8a/libcpu_caps.so").isFile()) {
+                throw new GradleException('Include the CPU capability probe in the prebuilt JNI directory.')
+            }
+            if (usePrebuiltJni && !file("${prebuiltJniDir}/arm64-v8a/libstartup_probe.so").isFile()) {
+                throw new GradleException('Include the Android startup probe in the prebuilt JNI directory.')
+            }
+            def source = glue.getText('UTF-8')
+            def version = ['MAJOR', 'MINOR', 'MICRO'].collect { part ->
+                def match = source =~ /SDL_${part}_VERSION\s*=\s*(\d+)/
+                if (!match.find()) throw new GradleException("Missing SDL ${part} version in Java sources")
+                match.group(1)
+            }.join('.')
+            def revision = new String(binary.bytes, 'ISO-8859-1') =~ /SDL-release-(\d+\.\d+\.\d+)/
+            if (revision.find() && revision.group(1) != version) {
+                throw new GradleException("SDL JNI mismatch: library ${revision.group(1)}, Java ${version}. Set SDL3_SRC to the matching release.")
+            }
+        }
+    }
+    tasks.named('preBuild') { dependsOn verifyRuntime }
 }

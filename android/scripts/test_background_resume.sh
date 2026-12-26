@@ -6,7 +6,7 @@ set -euo pipefail
 
 app=${1:-dev.wie.ps4recomp}
 [[ $app =~ ^[a-zA-Z0-9_.]+$ ]] || exit 2
-component="$app/dev.wie.ps4recomp.MainActivity"
+component="$app/dev.wie.ps4recomp.StartupActivity"
 
 fail() {
     echo "$*" >&2

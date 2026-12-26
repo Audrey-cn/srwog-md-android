@@ -26,4 +26,3 @@ pkg/thirdparty/assets/*
 
 # Local BYOG launcher icon (never committed to public repo)
 /android/local-byog-icon.*
-

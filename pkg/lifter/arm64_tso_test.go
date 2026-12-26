@@ -151,17 +151,18 @@ func TestTsoOrdering(t *testing.T) {
 	}
 }
 
-// LDAPR/STLR fault on an access that crosses a 16-byte boundary (also with FEAT_LSE2): 2-8 byte
-// ordered accesses check bit 4 of the first and last byte's address and take the plain access
-// with a fence instead; byte accesses need no check.
+// Natural alignment protects both within-granule and split accesses.
 func TestTsoSplitAccess(t *testing.T) {
 	l := liftBlock(t, "8b07") // mov eax, [rdi]
-	requireInOrder(t, "load", l[0], "add x7, x16, #3", "eor x7, x7, x16", "tbz x7, #4, L_tso_ok_...",
+	requireInOrder(t, "load", l[0], "and x7, x16, #3", "cbz x7, L_tso_ok_...",
 		"ldr w19, [x28, x16]", "dmb ishld", "b L_tso_done_...", "L_tso_ok_...", "add x7, x28, x16", "ldapr w19, [x7]", "L_tso_done_...")
 	l = liftBlock(t, "48893e") // mov [rsi], rdi
-	requireInOrder(t, "store", l[0], "add x7, x16, #7", "eor x7, x7, x16", "tbz x7, #4, L_tso_ok_...",
+	requireInOrder(t, "store", l[0], "and x7, x16, #7", "cbz x7, L_tso_ok_...",
 		"dmb ish", "str x24, [x28, x16]", "b L_tso_done_...", "L_tso_ok_...", "add x7, x28, x16", "stlr x24, [x7]")
+	l = liftBlock(t, "668907") // mov [rdi], ax
+	requireInOrder(t, "halfword store", l[0], "and x7, x16, #1", "cbz x7, L_tso_ok_...",
+		"dmb ish", "strh w19, [x28, x16]", "b L_tso_done_...", "L_tso_ok_...", "add x7, x28, x16", "stlrh w19, [x7]")
 	l = liftBlock(t, "8807") // mov [rdi], al
-	forbid(t, "byte store", l[0], "tbz ...", "dmb ish")
+	forbid(t, "byte store", l[0], "cbz ...", "dmb ish")
 	requireInOrder(t, "byte store", l[0], "add x7, x28, x16", "stlrb w19, [x7]")
 }

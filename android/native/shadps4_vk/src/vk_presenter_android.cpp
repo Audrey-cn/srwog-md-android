@@ -41,6 +41,7 @@
 #include <miniz.h>
 
 #include "android_frame_history.h"
+#include "android_shader_cache.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -221,48 +222,37 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
     const bool explicit_warmup = background_warmup && *background_warmup == '1';
     const char* one_time_warmup = std::getenv("PS4RT_WARMUP_ONCE");
     auto& pipeline_cache = rasterizer->GetPipelineCache();
-    if (one_time_warmup && *one_time_warmup == '1' && pipeline_cache.NeedsOneTimeWarmUp()) {
-        std::printf("Pipeline warm-up: preparing the known cache before gameplay\n");
-        Ps4RtOverlay::SetLoading(true, 0, 0);
-        PresentLoadingFrame();
-        auto last = std::chrono::steady_clock::now();
-        pipeline_cache.WarmUp([&](u32 done, u32 total) {
-            const auto now = std::chrono::steady_clock::now();
-            if (now - last < std::chrono::milliseconds(250)) return;
-            last = now;
-            Ps4RtOverlay::SetLoading(true, done, total);
-            PresentLoadingFrame();
-        });
-        pipeline_cache.MarkOneTimeWarmUpComplete();
-        Ps4RtOverlay::SetLoading(false, 0, 0);
-        return;
-    }
-    if (UseOnDemandPipelines(binary_cache, instance.GetPipelineBinaryGlobalKey().keySize != 0,
-                            capture_only, explicit_warmup)) {
+    auto& boot = AndroidShaders::startup;
+    boot.directory = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
+                     Common::ElfInfo::Instance().GameSerial();
+    boot.driver = Common::FS::GetUserPath(Common::FS::PathType::UserDir) /
+                  "shader_cache" / "vk_pipeline_cache.bin";
+    // VkPipeline handles are process-local. Restore all compatible recipes before
+    // the first draw, even if the driver cache was saved by a previous process.
+    const bool preload = EmulatorSettingsImpl::Flag("PS4RT_SHADER_WARMUP", true) ||
+        (one_time_warmup && *one_time_warmup == '1' && pipeline_cache.NeedsOneTimeWarmUp());
+    if (!EmulatorSettings.IsPipelineCacheEnabled()) {
+        boot.mode = "disabled";
+    } else if (!preload && UseOnDemandPipelines(binary_cache,
+               instance.GetPipelineBinaryGlobalKey().keySize != 0, capture_only, explicit_warmup)) {
+        boot.mode = "demand";
         pipeline_cache.StartOnDemand();
-        return;
-    }
-
-    // ps4rt: by default the cached pipelines load while the game runs (a corner note shows the
-    // progress). Otherwise rebuilding them takes up to minutes before the first game frame:
-    // show what is happening instead of a black window.
-    if ((!background_warmup || *background_warmup != '0') &&
-        pipeline_cache.StartBackgroundWarmUp()) {
-        return;
-    }
-    Ps4RtOverlay::SetLoading(true, 0, 0);
-    PresentLoadingFrame();
-    auto last = std::chrono::steady_clock::now();
-    pipeline_cache.WarmUp([&](u32 done, u32 total) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now - last < std::chrono::milliseconds(250)) {
-            return;
+    } else if (!preload && (!background_warmup || *background_warmup != '0') &&
+               pipeline_cache.StartBackgroundWarmUp()) {
+        boot.mode = "background";
+    } else {
+        boot.mode = "startup";
+        const auto started = std::chrono::steady_clock::now();
+        pipeline_cache.WarmUp([&](u32 done, u32 total) { boot.Report(done, total); });
+        pipeline_cache.ReportCompilerStats();
+        boot.elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started).count();
+        if (one_time_warmup && *one_time_warmup == '1' && boot.scanned &&
+            boot.ready == boot.scanned) {
+            pipeline_cache.MarkOneTimeWarmUpComplete();
         }
-        last = now;
-        Ps4RtOverlay::SetLoading(true, done, total);
-        PresentLoadingFrame();
-    });
-    Ps4RtOverlay::SetLoading(false, 0, 0);
+    }
+    boot.progress.store(-1, std::memory_order_relaxed);
 
 }
 

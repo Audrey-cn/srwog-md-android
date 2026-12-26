@@ -35,14 +35,18 @@ jobs:
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           accept-android-sdk-licenses: false
-          packages: 'platform-tools platforms;android-35 build-tools;34.0.0 build-tools;35.0.0'
+          packages: 'platform-tools platforms;android-35 build-tools;34.0.0 build-tools;35.0.0 ndk;28.2.13676358'
+      - name: Run launcher host tests with synthetic saves and ephemeral signing keys
+        run: bash android/scripts/test_launcher_host.sh
+      - name: Test graphics recovery and dense growth, then cross-compile ARM64 Vulkan checks
+        run: bash android/scripts/test_launcher_native.sh
       - name: Unit-test the artifact boundary
         run: python3 -m unittest discover -s android/scripts -p 'test_release_apk.py'
       - name: Assemble unsigned release Java shell and run R8
         working-directory: android
         env:
           SDL3_SRC: ${{ github.workspace }}/android/app/build/dependencies/SDL
-        run: bash gradlew --no-daemon -PsrwCiJavaOnly=true :app:assembleRelease
+        run: bash gradlew --no-daemon -PsrwCiJavaOnly=true :app:assembleRelease :app:assembleDebugAndroidTest
       - name: Check R8 output and APK contents
         run: |
           artifact=android/app/build/ci-java-only/outputs

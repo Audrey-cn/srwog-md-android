@@ -28,7 +28,7 @@ import (
 //	ldrsh x0, [x28, x16]   ->  add x7, x28, x16; ldaprh w0, [x7]; sxth x0, w0
 //	str  w17, [x28, x16]   ->  add x7, x28, x16; stlr w17, [x7]
 //
-// 2-, 4- and 8-byte accesses first check for a 16-byte boundary crossing (orderedAccess).
+// 2-, 4- and 8-byte accesses first check for natural alignment (orderedAccess).
 //
 // Why LDAPR (RCpc) and not LDAR (RCsc): the two differ in one case only. An LDAR may not be
 // satisfied before an earlier STLR to another address has become visible; an LDAPR may. x86-TSO
@@ -304,12 +304,10 @@ func (l *Arm64Lifter) applyTSO(inst disasm.Instruction, lines []string, start in
 
 // orderedAccess returns the acquire/release form of the plain access line (op data, [x28, addr]).
 //
-// LDAPR/STLR fault on an access that crosses a 16-byte boundary, also with FEAT_LSE2. Such an
-// access (the guest address with its last byte differs in bit 4; the memory base is page
-// aligned) takes the plain access with a fence instead, as recomp_ld*/recomp_st* did in the C
-// backend: DMB ISHLD after a load (acquire), DMB ISH before a store (release). The check needs
-// no flags. Byte accesses cannot cross. Without a free scratch register every access takes the
-// fenced form.
+// Some ARM64 CPUs fault on unaligned ordered accesses even within a 16-byte
+// granule. Since x28 is page aligned, checking the guest address suffices.
+// Preserve NZCV and use a plain access with an acquire or release fence for
+// unaligned addresses or when no scratch register is available.
 func (l *Arm64Lifter) orderedAccess(ind, op, data, addr, a, plain string) []string {
 	isLoad := strings.HasPrefix(op, "ldr")
 	fence := func() []string {
@@ -362,9 +360,8 @@ func (l *Arm64Lifter) orderedAccess(ind, op, data, addr, a, plain string) []stri
 	done := "L_tso_done_" + uitoa(l.labelCounter)
 	out := make([]string, 0, len(ordered)+7)
 	out = append(out,
-		ind+"add "+a+", "+addr+", #"+strconv.Itoa(size-1),
-		ind+"eor "+a+", "+a+", "+addr,
-		ind+"tbz "+a+", #4, "+fast, // no 16-byte boundary crossed
+		ind+"and "+a+", "+addr+", #"+strconv.Itoa(size-1),
+		ind+"cbz "+a+", "+fast,
 	)
 	out = append(out, fence()...)
 	out = append(out, ind+"b "+done, fast+":", host)
